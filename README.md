@@ -1,8 +1,10 @@
-# GitHub Panel for Claude Code
+# <img src=".github/assets/reposide-icon.png" width="40" align="center"> reposide
+
+*your repo, beside Claude*
 
 A side panel in the Claude Code desktop app that shows the GitHub repository of the folder you are working in: code, commits, pull requests, issues and releases, all readable inside the panel. You can comment on issues, PRs and commits (with pictures and files), edit and delete your own comments, and the panel updates live.
 
-Open it with `/github`, or with the GitHub button in the row above the message box (shown in git repositories).
+Open it with `/github` (or `/reposide`), or with the GitHub button in the row above the message box (shown in git repositories).
 
 ## Requirements
 
@@ -11,12 +13,14 @@ Open it with `/github`, or with the GitHub button in the row above the message b
 - `git`
 - Windows for pasting pictures, the file picker and picture previews (they use PowerShell, which ships with Windows). Everything else works anywhere.
 
+**Renamed from GitHub Panel** (2.0.0): uninstall the old plugin with `claude plugin uninstall github-panel`, then install reposide as below. Which items you have already seen starts fresh, because the plugin's storage goes with its name.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
 
 ```
-/plugin install github-panel --marketplace laurensanp/claude-github-panel
+/plugin install reposide --marketplace laurensanp/reposide
 ```
 
 Answer `y` to add the marketplace, then press Enter for the user scope.
@@ -24,16 +28,16 @@ Answer `y` to add the marketplace, then press Enter for the user scope.
 From a shell:
 
 ```
-claude plugin install github-panel --marketplace laurensanp/claude-github-panel
+claude plugin install reposide --marketplace laurensanp/reposide
 ```
 
-In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `laurensanp/claude-github-panel`, then **Add plugin**.
+In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `laurensanp/reposide`, then **Add plugin**.
 
 ### Or let Claude install it
 
 Paste this into Claude Code:
 
-> Install the Claude Code plugin `github-panel` from the marketplace `laurensanp/claude-github-panel` by running `claude plugin install github-panel --marketplace laurensanp/claude-github-panel`, then tell me to open it with `/github`.
+> Install the Claude Code plugin `reposide` from the marketplace `laurensanp/reposide` by running `claude plugin install reposide --marketplace laurensanp/reposide`, then tell me to open it with `/github`.
 
 ## Using it
 
@@ -68,7 +72,7 @@ On Windows it starts small PowerShell scripts. All of them are in [`hooks/regist
 | Old picture copy (`REV_FILE_PS`) | When a commit or PR changes a picture | Writes the picture as it was at that commit (`git show`) to `%TEMP%`, so before and after can be shown. |
 | Picture shrink (`SHRINK_PS`) | When a picture is shown | Scales a picture down with Windows' own System.Drawing so it fits the panel; your original file is not changed. |
 
-Pictures from private repositories are downloaded with your `gh` token into `%TEMP%` (files named `github-panel-*`), so they can be shown in the panel.
+Pictures from private repositories are downloaded with your `gh` token into `%TEMP%` (files named `reposide-*`), so they can be shown in the panel.
 
 ## License
 

@@ -7,6 +7,6 @@ export type View = { tab: Tab; dir: string; file: string | null; filter: Filter;
 
 declare module 'claude-code' {
   interface PluginState {
-    'github-panel': { view: Shaped<View> }
+    'reposide': { view: Shaped<View> }
   }
 }

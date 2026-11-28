@@ -1,12 +1,12 @@
 {
-  "name": "claude-github-panel",
-  "description": "GitHub repo side panel for Claude Code",
+  "name": "reposide",
+  "description": "reposide: GitHub side panel for Claude Code",
   "owner": {
     "name": "laurensanp"
   },
   "plugins": [
     {
-      "name": "github-panel",
+      "name": "reposide",
       "source": "./"
     }
   ]

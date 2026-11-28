@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 const PANE = {
-  plugin: 'github-panel', component: 'Pane', requestId: 'github-panel',
+  plugin: 'reposide', component: 'Pane', requestId: 'reposide',
   props: { title: 'GitHub', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
@@ -279,7 +279,7 @@ test('the Push button above the prompt starts the push steps', async ($, on) => 
   on('session.start', (_, e) => ({ cwd: (e as any).cwd }) as any)
   on('ui.open', () => ({ value: { isPlaced: true } }) as any)
   await ($ as any).session.start({ cwd: 'C:/x/repo' })
-  const ui = await $.ui.mount({ plugin: 'github-panel', component: 'AbovePrompt', surface: 'desktop', props: {} } as any)
+  const ui = await $.ui.mount({ plugin: 'reposide', component: 'AbovePrompt', surface: 'desktop', props: {} } as any)
   await ui.press({ key: 'band:push' })
   for (let i = 0; i < 50 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
   expect(asked[0]).toContain('Push all current progress')
@@ -464,8 +464,8 @@ test('a crash report pasted in an issue shows as a card with Whole log and Give 
   expect(await seen({ type: 'Text', text: /at com\.mymod\.Thing\.run/ }), 'own frame').toBeDefined()
   await ui.press({ key: 'logclaude:block:3:0-0' })
   for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
-  expect(written[0]).toContain('github-panel-log-issue3')
-  expect(asked[0]).toContain('C:/Temp/github-panel-log-issue3-0-0.txt')
+  expect(written[0]).toContain('reposide-log-issue3')
+  expect(asked[0]).toContain('C:/Temp/reposide-log-issue3-0-0.txt')
   await ui.press({ key: 'log:block:3:0-0' })
   expect(await seen({ type: 'Code' }), 'whole log').toBeDefined()
   await ui.unmount()

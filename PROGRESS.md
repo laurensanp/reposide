@@ -3,7 +3,7 @@
 Work file so the round can be resumed in a new session. Delete it before merging into main.
 Status per item: todo / doing / done (verified how) / blocked (why).
 
-User's decision (2026-11-28): build all five ideas. Rename and new GitHub presentation come later, after the user picks a design (no rename yet).
+User's decision (2026-11-28): build all five ideas. Rename and new GitHub presentation came after the features (done, see Notes).
 
 | # | Feature | Status |
 |---|---|---|
@@ -15,7 +15,8 @@ User's decision (2026-11-28): build all five ideas. Rename and new GitHub presen
 
 ## Notes
 
-- Name chosen 2026-11-28: reposide (rename after the features)
+- Name chosen 2026-11-28: reposide. Rename done (2026-11-28): plugin and marketplace `reposide`, version 2.0.0 (users must uninstall github-panel and install reposide = major), README title with `.github/assets/reposide-icon.png` and tagline, install commands for `laurensanp/reposide`, temp files `reposide-*`, Modrinth UA `reposide`, `/reposide` as an alias of `/github`, pane title stays "GitHub" (it shows GitHub content; the button above the prompt says GitHub too). `$.store` is per plugin, so the "seen" state starts fresh (noted in README). plugin.json `icon` set. Verified: `claude plugin test .` 18/18, `claude plugin validate .` passed.
+- Left, each only after the user's OK: rename the GitHub repo laurensanp/claude-github-panel -> laurensanp/reposide, upload the social preview by hand (Settings, Social preview), push, release v2.0.0. Delete this file before merging into main.
 
 - Same style as the rest of `hooks/register.tsx`; README section "Using it" gets each feature in one line.
-- Version bump when releasing: minor (1.2.2 -> 1.3.0), new features.
+- Version: 2.0.0 (already in plugin.json): new features + the rename, which needs users to reinstall.

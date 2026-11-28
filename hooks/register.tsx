@@ -3,10 +3,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Detail, Filter, Sub, Tab, View } from '../types'
 
-const PANE = 'github-panel'
+const PANE = 'reposide'
 const TICK_MS = 2000 // git is polled every tick, GitHub every GH_EVERY ticks
 const GH_EVERY = 8
-const view = atom({ plugin: 'github-panel', key: 'view' } as const, {
+const view = atom({ plugin: 'reposide', key: 'view' } as const, {
   tab: 'code', dir: '', file: null, filter: 'open', stack: [], sub: 'conversation',
 } as View, { shape: 'view-3' })
 
@@ -197,7 +197,7 @@ async function loadModrinth($: EngineInterface) {
   if (hit && Date.now() - hit.at < 30 * 60000) return
   modrinth.set(slug, { at: Date.now(), value: hit?.value ?? null })
   try {
-    const p = JSON.parse(await run($, ['curl', '-sf', '--max-time', '15', '-A', 'github-panel', `https://api.modrinth.com/v2/project/${slug}`]))
+    const p = JSON.parse(await run($, ['curl', '-sf', '--max-time', '15', '-A', 'reposide', `https://api.modrinth.com/v2/project/${slug}`]))
     modrinth.set(slug, { at: Date.now(), value: { status: p.status, downloads: p.downloads, followers: p.followers } })
     redraw()
   } catch {}
@@ -410,7 +410,7 @@ const PASTE_WATCH_PS = [
   '      $f = [System.Windows.Forms.Clipboard]::GetFileDropList()',
   '      if ($f -and $f.Count) { $o.files = @($f); return $o }',
   '      if ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
-  '        $p = Join-Path $env:TEMP ("github-panel-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
+  '        $p = Join-Path $env:TEMP ("reposide-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
   '        $img = [System.Windows.Forms.Clipboard]::GetImage(); $img.Save($p, [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose()',
   '        $o.image = $p; return $o',
   '      }',
@@ -598,7 +598,7 @@ async function loadRevPic($: EngineInterface, rev: string, path: string, repo: s
   revPics.set(key, 'loading')
   try {
     await tempDir($)
-    const file = `${tmpDir}/github-panel-rev-${rev.replace('^', 'p').replace(/\W/g, '').slice(-14)}-${path.replace(/[^\w.-]/g, '_').slice(-60)}`
+    const file = `${tmpDir}/reposide-rev-${rev.replace('^', 'p').replace(/\W/g, '').slice(-14)}-${path.replace(/[^\w.-]/g, '_').slice(-60)}`
     const r = await $.process.run(['powershell', '-NoProfile', '-Command', REV_FILE_PS],
       { env: { GP_SPEC: `${rev}:${path}`, GP_OUT: file }, timeoutMs: 60000, ...(repoDir ? { cwd: repoDir } : {}) })
     if (r.exitCode !== 0) {
@@ -634,7 +634,7 @@ async function fetchLog($: EngineInterface, url: string): Promise<string> {
   if (hit) return hit
   await tempDir($)
   const token = (await run($, ['gh', 'auth', 'token'])).trim()
-  const file = `${tmpDir}/github-panel-log-${url.split('/').slice(-2).join('-').replace(/[^\w.-]/g, '').slice(-80)}`
+  const file = `${tmpDir}/reposide-log-${url.split('/').slice(-2).join('-').replace(/[^\w.-]/g, '').slice(-80)}`
   await run($, ['curl', '-sfL', '--max-filesize', String(20 * 1024 * 1024), '-H', '@-', '-o', file, url], `Authorization: token ${token}\n`)
   logs.set(url, file)
   return file
@@ -728,7 +728,7 @@ async function logToClaude($: EngineInterface, id: string, issue: string) {
   if (!log || log === 'loading' || log.text === undefined) return
   let file = log.file
   if (!file) {
-    file = `${await tempDir($)}/github-panel-log-issue${issue}-${id.split(':').pop()}.txt`
+    file = `${await tempDir($)}/reposide-log-issue${issue}-${id.split(':').pop()}.txt`
     await $.fs.write(file, log.text)
     crashLogs.set(id, { ...log, file })
   }
@@ -741,7 +741,7 @@ async function loadPicture($: EngineInterface, url: string) {
   try {
     await tempDir($)
     const token = (await run($, ['gh', 'auth', 'token'])).trim()
-    const base = `${tmpDir}/github-panel-${url.split('/').pop()!.replace(/[^\w.-]/g, '').slice(0, 60)}`
+    const base = `${tmpDir}/reposide-${url.split('/').pop()!.replace(/[^\w.-]/g, '').slice(0, 60)}`
     // curl prints the type GitHub sent; the picture is scaled from disk (never read
     // whole: an 8 MB screenshot is too big for that), which also gives its size.
     const mime = (await run($, ['curl', '-sfL', '--max-filesize', String(25 * 1024 * 1024), '-H', '@-', '-o', base, '-w', '%{content_type}', url],
@@ -798,7 +798,7 @@ async function loadAvatar($: EngineInterface, login: string) {
   avatars.set(login, 'loading')
   try {
     await tempDir($)
-    const file = `${tmpDir}/github-panel-avatar-${login}`
+    const file = `${tmpDir}/reposide-avatar-${login}`
     const mime = (await run($, ['curl', '-sfL', '--max-filesize', '400000', '-o', file, '-w', '%{content_type}', `https://github.com/${login}.png?size=64`])).trim().split(';')[0]!
     if (!mime.startsWith('image/')) throw new Error(mime)
     const bytes = await $.fs.read(file, { as: 'bytes' })
@@ -841,7 +841,7 @@ const READ_CLIP_PS = [
   '  $f = [System.Windows.Forms.Clipboard]::GetFileDropList()',
   '  if ($f -and $f.Count) { $o.files = @($f) }',
   '  elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
-  '    $p = Join-Path $env:TEMP ("github-panel-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
+  '    $p = Join-Path $env:TEMP ("reposide-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
   '    $img = [System.Windows.Forms.Clipboard]::GetImage(); $img.Save($p, [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose(); $o.image = $p',
   '  }',
   '  break } catch { Start-Sleep -Milliseconds 60 } }',
@@ -975,6 +975,10 @@ async function pollOnce($: EngineInterface, force: boolean) {
 const LANG: Record<string, string> = { ts: 'typescript', tsx: 'tsx', js: 'javascript', md: 'markdown', yml: 'yaml', kts: 'kotlin', glsl: 'glsl', sh: 'bash', py: 'python' }
 
 const open = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'GitHub', columns: 72, backgroundColor: C.pane })
+async function openCommand($: EngineInterface) {
+  await open($)
+  return { text: 'GitHub panel opened.' }
+}
 
 export const register: Register = on => {
   // Always in reach: a GitHub button in the row above Claude's message box (the app's own
@@ -1003,6 +1007,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     void $.session.id().then(id => { sessionId = id }, () => {})
     await $.command.register({ name: 'github', description: 'Show this repo (code, commits, PRs, issues, releases) in a side panel' })
+    await $.command.register({ name: 'reposide', description: 'Same as /github: show this repo in a side panel' })
     await $.command.register({ name: 'push', description: 'Commit, version, push and release everything in the repository being worked on, the usual way' })
     await $.command.register({ name: 'comment', description: 'Comment on the issue, PR or commit open in the GitHub panel (paste pictures too)' })
     void run($, ['gh', 'api', 'user', '-q', '.login']).then(t => { me = t.trim(); redraw() }, () => {})
@@ -1024,10 +1029,8 @@ export const register: Register = on => {
     return { text: 'Pushing: Claude takes it from here.', context: [PUSH_STEPS(repoTop)] }
   })
 
-  on('command.run', { command: 'github' }, async $ => {
-    await open($)
-    return { text: 'GitHub panel opened.' }
-  })
+  on('command.run', { command: 'github' }, openCommand)
+  on('command.run', { command: 'reposide' }, openCommand)
 
   // The watcher lives while the panel is open; closing the panel ends it.
   on('ui.close', async ($, e, next) => {
@@ -1072,7 +1075,7 @@ export const register: Register = on => {
           offset = part.next ?? part.nextOffset
         }
         if (!b64) continue
-        const path = `${await tempDir($)}/github-panel-comment-${Date.now()}-${i}.${type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`
+        const path = `${await tempDir($)}/reposide-comment-${Date.now()}-${i}.${type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`
         await writeBase64($, path, b64)
         files.push(path)
       }
