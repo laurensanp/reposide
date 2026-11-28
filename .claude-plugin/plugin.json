@@ -1,7 +1,8 @@
 {
-  "name": "github-panel",
-  "version": "1.2.2",
-  "description": "Side panel with the current repo's code, commits, releases, PRs and issues, with comments and pictures",
+  "name": "reposide",
+  "version": "2.0.0",
+  "description": "GitHub side panel: the current repo's code, commits, releases, PRs and issues, with comments and pictures",
   "author": { "name": "laurensanp" },
+  "icon": "./.github/assets/reposide-icon.png",
   "types": "./types/index.d.ts"
 }

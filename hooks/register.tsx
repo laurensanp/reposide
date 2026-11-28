@@ -3,10 +3,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Detail, Filter, Sub, Tab, View } from '../types'
 
-const PANE = 'github-panel'
+const PANE = 'reposide'
 const TICK_MS = 2000 // git is polled every tick, GitHub every GH_EVERY ticks
 const GH_EVERY = 8
-const view = atom({ plugin: 'github-panel', key: 'view' } as const, {
+const view = atom({ plugin: 'reposide', key: 'view' } as const, {
   tab: 'code', dir: '', file: null, filter: 'open', stack: [], sub: 'conversation',
 } as View, { shape: 'view-3' })
 
@@ -85,6 +85,7 @@ type Row = {
   key: string; title: string; open: Detail; state?: State; icon?: { name: string; color: string }
   id?: string; meta: string; messages?: number; plus?: number; minus?: number
   labels?: { name: string; color: string }[]; seenKey?: string
+  claude?: boolean // a commit with a Claude co-author trailer
 }
 type Entry = { name: string; isDir: boolean }
 
@@ -148,11 +149,58 @@ async function localOf($: EngineInterface): Promise<Local> {
 }
 
 async function commitsOf($: EngineInterface): Promise<Row[]> {
-  const out = await run($, ['git', 'log', '-50', '--format=%h%x09%H%x09%aI%x09%an%x09%s'])
+  const out = await run($, ['git', 'log', '-50', '--format=%h%x09%H%x09%aI%x09%an%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)%x09%s'])
   return out.trim().split('\n').filter(Boolean).map(line => {
-    const [short = '', full = '', when = '', who = '', subject = ''] = line.split('\t')
-    return { key: full, id: short, title: subject, icon: { name: 'commit', color: C.muted }, open: { kind: 'commit', id: full }, meta: `${who} committed ${ago(when)}` }
+    const [short = '', full = '', when = '', who = '', co = '', subject = ''] = line.split('\t')
+    return { key: full, id: short, title: subject, icon: { name: 'commit', color: C.muted }, open: { kind: 'commit', id: full }, meta: `${who} committed ${ago(when)}`, claude: /\bclaude\b/i.test(co) }
   })
+}
+
+// --- release radar ---
+// The next version from the commits since the last release. A heuristic on the messages,
+// not a rule: "breaking"/"!:" -> major, a new feature ("feat", "add", "new", "support") ->
+// minor, anything else -> patch; only docs/CI/CLAUDE.md commits -> none.
+export function nextVersion(tag: string, messages: string[]): { version: string; level: 'major' | 'minor' | 'patch' } | null {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(tag)
+  const real = messages.filter(s => !/^(docs|ci|chore)\b|^CLAUDE\.md:|^README\b/i.test(s.trim()))
+  if (!m || !real.length) return null
+  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const all = real.join('\n')
+  const level = /BREAKING CHANGE|^\w+(\([^)]*\))?!:|\bbreaking\b/im.test(all) ? 'major'
+    : /^feat\b|\b(add|adds|added|new|support|supports)\b/im.test(all) ? 'minor' : 'patch'
+  const version = level === 'major' ? `${maj + 1}.0.0` : level === 'minor' ? `${maj}.${min + 1}.0` : `${maj}.${min}.${pat + 1}`
+  return { version: `${tag.match(/^\D*/)?.[0] ?? ''}${version}`, level }
+}
+// Commits since a tag, each message whole (subject and body), from the local clone.
+const sinceOf = async ($: EngineInterface, tag: string) =>
+  (await run($, ['git', 'log', '--format=%B%x00', `${tag}..HEAD`])).split('\0').map(s => s.trim()).filter(Boolean)
+
+// The repo's Modrinth project: a modrinth.com link (or "Modrinth slug `x`") in README,
+// CLAUDE.md or fabric.mod.json. Read once per repository; the public API (no token)
+// is asked at most every 30 minutes.
+const modrinthSlug = new Map<string, string | null | 'loading'>()
+const modrinth = new Map<string, { at: number; value: { status: string; downloads: number; followers: number } | null }>()
+async function loadModrinth($: EngineInterface) {
+  const key = repoTop
+  if (!modrinthSlug.has(key)) {
+    modrinthSlug.set(key, 'loading')
+    const fmj = (await run($, ['git', 'ls-files', '*fabric.mod.json']).catch(() => '')).split('\n')[0] ?? ''
+    const texts = await Promise.all(['README.md', 'CLAUDE.md', ...(fmj ? [fmj] : [])].map(f => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')))
+    const all = texts.join('\n')
+    const slug = /modrinth\.com\/(?:mod|plugin|resourcepack|shader|datapack|modpack|project)\/([\w-]+)/i.exec(all)?.[1] ?? /Modrinth[^\n]*?slug `([\w-]+)`/i.exec(all)?.[1] ?? null
+    modrinthSlug.set(key, slug)
+    redraw()
+  }
+  const slug = modrinthSlug.get(key)
+  if (!slug || slug === 'loading') return
+  const hit = modrinth.get(slug)
+  if (hit && Date.now() - hit.at < 30 * 60000) return
+  modrinth.set(slug, { at: Date.now(), value: hit?.value ?? null })
+  try {
+    const p = JSON.parse(await run($, ['curl', '-sf', '--max-time', '15', '-A', 'reposide', `https://api.modrinth.com/v2/project/${slug}`]))
+    modrinth.set(slug, { at: Date.now(), value: { status: p.status, downloads: p.downloads, followers: p.followers } })
+    redraw()
+  } catch {}
 }
 
 async function releasesOf($: EngineInterface): Promise<Row[]> {
@@ -210,7 +258,7 @@ const fileOf = async ($: EngineInterface, path: string) => cap(await run($, ['gi
 const issueOf = ($: EngineInterface, n: string) =>
   json($, ['gh', 'issue', 'view', n, '--json', 'number,title,state,stateReason,author,body,comments,labels,createdAt,assignees'])
 const prOf = ($: EngineInterface, n: string) =>
-  json($, ['gh', 'pr', 'view', n, '--json', 'number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles'])
+  json($, ['gh', 'pr', 'view', n, '--json', 'number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles,baseRefOid,headRefOid'])
 const prDiffOf = async ($: EngineInterface, n: string) => cap(await run($, ['gh', 'pr', 'diff', n]))
 const releaseOf = ($: EngineInterface, tag: string) =>
   json($, ['gh', 'release', 'view', tag, '--json', 'tagName,name,body,publishedAt,author,assets,isPrerelease,isDraft'])
@@ -220,26 +268,26 @@ async function commitOf($: EngineInterface, sha: string) {
     const head = await run($, ['git', 'show', '-s', '--format=%H%x00%an%x00%aI%x00%B', sha])
     const [full = '', who = '', when = '', message = ''] = head.split('\0')
     const diff = await run($, ['git', 'show', '--format=', '--patch', sha])
-    return { sha: full.trim(), who, when, message: message.trim(), diff: cap(diff) }
+    return { sha: full.trim(), parent: `${full.trim()}^`, who, when, message: message.trim(), diff: cap(diff) }
   } catch {
     // Not in the local clone (a fork's PR commit): ask GitHub.
     const c = await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}`])
     const diff = await run($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}`, '-H', 'Accept: application/vnd.github.diff'])
-    return { sha: c.sha, who: c.commit.author.name, when: c.commit.author.date, message: c.commit.message, diff: cap(diff) }
+    return { sha: c.sha, parent: c.parents?.[0]?.sha ?? '', who: c.commit.author.name, when: c.commit.author.date, message: c.commit.message, diff: cap(diff) }
   }
 }
 
 const commitCommentsOf = async ($: EngineInterface, sha: string) =>
   (await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}/comments`]).catch(() => [])) as any[]
 
-/** One unified diff split per file: [path, its hunks]. */
-function splitDiff(diff: string): [string, string, number, number][] {
+/** One unified diff split per file: [path, its hunks, +, -, the file's whole part]. */
+function splitDiff(diff: string): [string, string, number, number, string][] {
   return diff.split(/^(?=diff --git )/m).filter(Boolean).map(part => {
     const path = part.match(/^diff --git a\/(.+?) b\//)?.[1] ?? 'file'
     const body = part.slice(part.search(/^@@/m) >= 0 ? part.search(/^@@/m) : part.length)
     const plus = (body.match(/^\+(?!\+\+)/gm) ?? []).length
     const minus = (body.match(/^-(?!--)/gm) ?? []).length
-    return [path, body, plus, minus]
+    return [path, body, plus, minus, part]
   })
 }
 
@@ -362,7 +410,7 @@ const PASTE_WATCH_PS = [
   '      $f = [System.Windows.Forms.Clipboard]::GetFileDropList()',
   '      if ($f -and $f.Count) { $o.files = @($f); return $o }',
   '      if ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
-  '        $p = Join-Path $env:TEMP ("github-panel-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
+  '        $p = Join-Path $env:TEMP ("reposide-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
   '        $img = [System.Windows.Forms.Clipboard]::GetImage(); $img.Save($p, [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose()',
   '        $o.image = $p; return $o',
   '      }',
@@ -398,13 +446,19 @@ const PASTE_WATCH_PS = [
   '  Start-Sleep -Milliseconds 25',
   '}',
 ].join('\n')
+// This session's id. Push, Commit and Fix ask for it as a commit trailer, so a commit can
+// later be traced back to the session that made it.
+let sessionId = ''
+const TRAILER = () => (sessionId ? ` End every commit message with the line \`Claude-Session: ${sessionId}\` (after any Co-Authored-By line).` : '')
+const CLAUDE_CO = /^co-authored-by:\s*claude\b/im
+const SESSION_OF = (message: string) => /^claude-session:\s*([\w-]+)\s*$/im.exec(message)?.[1]
 // What /push (and the Push button) asks Claude to do: the way this user ships every
 // project (commits, version, push, release, notes), read from their repositories.
 const PUSH_STEPS = (dir: string) => `Push all current progress of the repository I am working on${dir ? ` (${dir})` : ''} to GitHub, the way I always do it:
 
 1. Read the repository's CLAUDE.md (and README) first: its "Release"/"Releases" section is the recipe and wins over these steps.
 2. \`git status\` and \`git log origin/<branch>..HEAD\`: see everything not yet pushed, in this repository and in nested ones you changed in this session.
-3. Commit what is left, in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it"). Never commit secrets (.env, tokens, credentials) or build output that is ignored.
+3. Commit what is left, in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it"). Never commit secrets (.env, tokens, credentials) or build output that is ignored.${TRAILER()}
 4. Version: if the changes need one, bump it where the project keeps it (build.gradle, gradle.properties, package.json, plugin.json...) following semver from the current version (patch: fixes, minor: features, major: breaking; docs/CI only: none). Commit the bump alone as "<Name> <version>" (like "SIRIS 1.3.0"). Say the chosen version and why in one line.
 5. Push the branch. If it is not main, tell me and ask whether to merge it into main first.
 6. Release, if the project makes releases (tags, GitHub releases, a release workflow, or a Releases list in CLAUDE.md): build, then \`gh release create v<version> <only this project's own files> --title "<Name> <version>" --latest --notes-file <notes>\` with the title as the earlier releases have it, notes saying what changed for users; never attach other projects' files. Where a workflow releases on push to main, the bump is the release: check it ran. Then Modrinth, if the project is there, as its CLAUDE.md says: changelog for players, nothing about building.
@@ -414,9 +468,26 @@ const COMMIT_STEPS = (dir: string) => `Commit the uncommitted changes of the rep
 
 1. Read the repository's CLAUDE.md (and README) first; its rules win over these steps.
 2. \`git status\` and \`git diff\`: see every change, untracked files included.
-3. Commit in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it").
+3. Commit in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it").${TRAILER()}
 4. Commit everything else without asking, test files and small leftovers included. Only leave out secrets (.env, tokens, credentials) and build output, and say which files you left out.
 5. No version bump and no push: that is what Push does. Tell me in a few lines what you committed.`
+// What "Fix in a session" on an issue asks Claude: the issue whole, with the local copies
+// of its pictures and logs, and a commit that links back to it.
+const ISSUE_STEPS = (dir: string, x: any, files: string[]) => `Fix GitHub issue #${x.number} of the repository I am working on${dir ? ` (${dir})` : ''}: "${x.title}".
+
+1. Read the repository's CLAUDE.md (and README) first; its rules win over these steps.
+2. Read the issue below${files.length ? ' and its attached files' : ''}, find the cause in the code, fix it, and check the fix the way the project checks its changes.
+3. Commit the fix in small commits by topic. The commit that fixes it says \`Fixes #${x.number}\` in its message, so GitHub links it to the issue.${TRAILER()} No version bump and no push: that is what Push does.
+4. If the issue lacks something you need, or a step needs me, stop and tell me. Post nothing on GitHub.
+5. Tell me in a few lines what the cause was and what you changed.
+${files.length ? `\nAttached files (local copies):\n${files.map(f => `- ${f}`).join('\n')}\n` : ''}
+The issue and its comments:
+
+${cap([`**${x.author?.login ?? '?'}** opened it:\n${x.body || '(no text)'}`, ...x.comments.map((c: any) => `**${c.author?.login ?? '?'}** commented:\n${c.body}`)].join('\n\n---\n\n'), 40000)}`
+// Issues handed to Claude, by repository and number: waiting for the session, running, done.
+// Module memory: a reload of the mod forgets them.
+const fixes = new Map<string, { state: 'waiting' | 'running' | 'done' | 'stopped'; turn?: string }>()
+const FIX_STATE = { waiting: ['◌ Claude queued', GREY], running: ['● Claude working', ORANGE], done: ['✓ Claude done', '#3fb950'], stopped: ['■ Claude stopped', GREY] } as const
 let bandShown = false // the GitHub button above Claude's message box
 let unreadTotal = 0 // unread issues and PRs, for that button
 let watcher: { stop: () => void } | null = null
@@ -513,6 +584,35 @@ async function shrinkPicture($: EngineInterface, path: string, maxSide: number, 
   }
   return null
 }
+// A picture as it was at a revision, for before/after in diffs. process.run hands back
+// text only, so PowerShell copies git's output byte for byte into a file in %TEMP%.
+const REV_FILE_PS = [
+  '$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = "git"; $p.StartInfo.Arguments = "show `"$env:GP_SPEC`""',
+  '$p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; [void]$p.Start()',
+  '$f = [IO.File]::Create($env:GP_OUT); $p.StandardOutput.BaseStream.CopyTo($f); $f.Close(); $p.WaitForExit(); exit $p.ExitCode',
+].join('\n')
+const revPics = new Map<string, Shrunk | null | 'loading'>()
+async function loadRevPic($: EngineInterface, rev: string, path: string, repo: string) {
+  const key = `${rev}:${path}`
+  if (revPics.has(key)) return
+  revPics.set(key, 'loading')
+  try {
+    await tempDir($)
+    const file = `${tmpDir}/reposide-rev-${rev.replace('^', 'p').replace(/\W/g, '').slice(-14)}-${path.replace(/[^\w.-]/g, '_').slice(-60)}`
+    const r = await $.process.run(['powershell', '-NoProfile', '-Command', REV_FILE_PS],
+      { env: { GP_SPEC: `${rev}:${path}`, GP_OUT: file }, timeoutMs: 60000, ...(repoDir ? { cwd: repoDir } : {}) })
+    if (r.exitCode !== 0) {
+      // Not in the local clone (a fork's PR): GitHub's copy, with the gh login.
+      const token = (await run($, ['gh', 'auth', 'token'])).trim()
+      await run($, ['curl', '-sfL', '--max-filesize', String(25 * 1024 * 1024), '-H', '@-', '-H', 'Accept: application/vnd.github.raw', '-o', file,
+        `https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(rev)}`], `Authorization: token ${token}\n`)
+    }
+    revPics.set(key, await shrinkPicture($, file, 300, 80, 30000))
+  } catch {
+    revPics.set(key, null)
+  }
+  redraw()
+}
 const shrinkToDataUri = async ($: EngineInterface, path: string, maxSide: number, budget = 60000) => (await shrinkPicture($, path, maxSide, 80, budget))?.uri ?? null
 
 // Pictures attached on GitHub, fetched with the person's gh login (a private repo's
@@ -526,13 +626,122 @@ async function tempDir($: EngineInterface) {
   if (!tmpDir) tmpDir = (await run($, ['cmd', '/d', '/c', 'echo %TEMP%'])).trim().split('\\').join('/')
   return tmpDir
 }
+// Text files attached on GitHub (logs, crash reports), saved to %TEMP% with the gh login like pictures.
+const LOG_LINK = /\[([^\]]*)\]\((https:\/\/github\.com\/(?:user-attachments\/files|[\w.-]+\/[\w.-]+\/files)\/[^)\s]+?\.(?:txt|log))\)/gi
+const logs = new Map<string, string>()
+async function fetchLog($: EngineInterface, url: string): Promise<string> {
+  const hit = logs.get(url)
+  if (hit) return hit
+  await tempDir($)
+  const token = (await run($, ['gh', 'auth', 'token'])).trim()
+  const file = `${tmpDir}/reposide-log-${url.split('/').slice(-2).join('-').replace(/[^\w.-]/g, '').slice(-80)}`
+  await run($, ['curl', '-sfL', '--max-filesize', String(20 * 1024 * 1024), '-H', '@-', '-o', file, url], `Authorization: token ${token}\n`)
+  logs.set(url, file)
+  return file
+}
+
+// --- crash reports ---
+// Minecraft crash reports, latest.log and hs_err files attached to an issue (or pasted in a
+// code block) are read for the lines that matter. Anything not found is left out.
+const CRASHY = /---- Minecraft Crash Report ----|A fatal error has been detected by the Java Runtime|\[[\w .\/-]+\/(?:INFO|WARN|ERROR|FATAL)\]|^\s+at [\w$.\/]+\(/m
+type CrashCtx = { pkg: string; modId: string; pins: string } // pins: the repo's version texts, searched per mod
+type Crash = { exception?: string; frame?: string; mods: { id: string; version: string; pin?: string }[]; modCount: number; env: [string, string][] }
+const ENV: [string, RegExp][] = [
+  ['GPU', /^.*?\b(?:Graphics card #?\d*(?: name)?|GL Renderer|OpenGL Renderer|Backend API|GPU)\s*:\s*(.+)$/im],
+  ['Java', /^.*?\b(?:Java Version|JVM Version)\s*:\s*(.+)$/im],
+  ['Launcher', /^.*?\b(?:Launcher(?: name)?|Launched Version)\s*:\s*(.+)$/im],
+  ['OS', /^.*?\bOperating System\s*:\s*(.+)$/im],
+  ['Shader pack', /^.*?\b(?:Loaded Shaderpack|Using shaderpack|Shader ?pack(?: in use)?)\s*:\s*(.+)$/im],
+]
+export function parseCrash(text: string, ctx: CrashCtx): Crash {
+  const exception = /^\s*#\s+((?:EXCEPTION_|SIG)\w+.*)$/m.exec(text)?.[1]
+    ?? /(?:^|\s)((?:[a-zA-Z_$][\w$]*\.)+[\w$]*(?:Exception|Error|Throwable)\b(?::.*)?)$/m.exec(text)?.[1]
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const own = [ctx.pkg && `${esc(ctx.pkg)}\\.`, ctx.modId && `\\$${esc(ctx.modId)}\\$`].filter(Boolean).join('|')
+  const frame = (own ? new RegExp(`^\\s*at ([^\\s(]*(?:${own})[^\\s]*)`, 'm').exec(text)?.[1] : undefined)
+    ?? /^# Problematic frame:\s*\n#\s*(.+)$/m.exec(text)?.[1]
+  // latest.log lists "- id version" (sub-mods with |-- or \--), a crash report "\t\tid: Name version".
+  const all = new Map<string, string>()
+  for (const m of text.matchAll(/^\s*(?:-|\|--|\\--)\s+([a-z0-9_.-]+)\s+(\S+)\s*$/gm)) all.set(m[1]!, m[2]!)
+  for (const m of text.matchAll(/^\t+([a-z0-9_.-]+): .+ (\S+)$/gm)) all.set(m[1]!, m[2]!)
+  const mods: Crash['mods'] = []
+  for (const [id, version] of all) {
+    const pin = new RegExp(`\\b${esc(id)}(?:[_-]?version)?["']?\\s*[:=]?\\s*["']?[>=<~^ -]*v?(\\d+\\.\\d+(?:\\.\\d+)?(?:[-+][\\w.]+)?)`, 'i').exec(ctx.pins)?.[1]?.replace(/\.jar$/, '')
+    if (pin || id === ctx.modId) mods.push({ id, version, ...(pin ? { pin } : {}) })
+  }
+  const env = ENV.map(([k, re]) => [k, re.exec(text)?.[1]?.trim().slice(0, 140)] as [string, string | undefined]).filter((x): x is [string, string] => !!x[1])
+  return { ...(exception ? { exception: exception.trim().slice(0, 300) } : {}), ...(frame ? { frame: frame.trim() } : {}), mods, modCount: all.size, env }
+}
+// A log's version matches a pin when one starts with the other (0.9.3+mc26.3 vs 0.9.3).
+export const pinMatches = (version: string, pin: string) => version.startsWith(pin) || pin.startsWith(version)
+
+// The repo's own package (most common two folders under src/main/java), mod id and pinned versions.
+const crashCtx = new Map<string, CrashCtx | 'loading'>()
+async function loadCrashCtx($: EngineInterface) {
+  const key = repoTop
+  if (crashCtx.has(key)) return
+  crashCtx.set(key, 'loading')
+  const files = (await run($, ['git', 'ls-files']).catch(() => '')).split('\n')
+  const counts = new Map<string, number>()
+  for (const f of files) {
+    const p = /src\/main\/(?:java|kotlin)\/([^/]+)\/([^/]+)\/.+\.(?:java|kt)$/.exec(f)
+    if (p) counts.set(`${p[1]}.${p[2]}`, (counts.get(`${p[1]}.${p[2]}`) ?? 0) + 1)
+  }
+  const pkg = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  const show = (f: string) => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')
+  const fmj = files.find(f => /(^|\/)src\/main\/resources\/fabric\.mod\.json$/.test(f))
+  const fmjText = fmj ? await show(fmj) : ''
+  let modId = ''
+  try { modId = JSON.parse(fmjText).id ?? '' } catch {}
+  const props = files.filter(f => /(^|\/)gradle\.properties$/.test(f))
+  // libs/ is often ignored by git, so it is listed from disk.
+  const libs = await Promise.all(['', ...props.map(p => p.replace(/gradle\.properties$/, ''))].map(d =>
+    $.fs.list(`${repoTop}/${d}libs`).then(es => es.map(x => x.name).join('\n'), () => '')))
+  // The most exact sources first: a mod's first mention wins.
+  const pins = [fmjText, ...await Promise.all(props.map(show)), ...libs, await show('CLAUDE.md')].join('\n')
+  crashCtx.set(key, { pkg, modId, pins })
+  parsed.clear()
+  redraw()
+}
+
+// Logs found in an issue, by id (the attachment's URL, or `block:<issue>:<n>` for a code block).
+const parsed = new Map<string, Crash>()
+const crashLogs = new Map<string, { name: string; text?: string; file?: string; error?: string } | 'loading'>()
+async function loadLog($: EngineInterface, url: string) {
+  if (crashLogs.has(url)) return
+  crashLogs.set(url, 'loading')
+  const name = decodeURIComponent(url.split('/').pop() ?? 'log')
+  try {
+    const file = await fetchLog($, url)
+    const { size } = await $.fs.stat(file)
+    const MB = 1024 * 1024
+    // One read takes 4 MiB at most: a big latest.log is read at its start (mods) and end (the crash).
+    const text = size <= 2 * MB ? await $.fs.read(file) : `${await $.fs.read(file, { length: MB })}\n…\n${await $.fs.read(file, { offset: size - MB, length: MB })}`
+    crashLogs.set(url, { name, text, file })
+  } catch (err) {
+    crashLogs.set(url, { name, error: String((err as Error)?.message ?? err).split('\n')[0] })
+  }
+  redraw()
+}
+async function logToClaude($: EngineInterface, id: string, issue: string) {
+  const log = crashLogs.get(id)
+  if (!log || log === 'loading' || log.text === undefined) return
+  let file = log.file
+  if (!file) {
+    file = `${await tempDir($)}/reposide-log-issue${issue}-${id.split(':').pop()}.txt`
+    await $.fs.write(file, log.text)
+    crashLogs.set(id, { ...log, file })
+  }
+  await $.prompt.submit({ text: `Read the log at ${file} (${log.name}, from GitHub issue #${issue} of the repository I am working on${repoTop ? `, ${repoTop}` : ''}). Read the repository's CLAUDE.md first. Tell me what crashed or went wrong, whether this repository's code is the cause, whether the player's mod versions differ from the ones the project is tested with, and how to fix it. Change nothing yet.` } as any)
+    .catch((err: unknown) => $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`))
+}
 async function loadPicture($: EngineInterface, url: string) {
   if (pictures.has(url)) return
   pictures.set(url, 'loading')
   try {
     await tempDir($)
     const token = (await run($, ['gh', 'auth', 'token'])).trim()
-    const base = `${tmpDir}/github-panel-${url.split('/').pop()!.replace(/[^\w.-]/g, '').slice(0, 60)}`
+    const base = `${tmpDir}/reposide-${url.split('/').pop()!.replace(/[^\w.-]/g, '').slice(0, 60)}`
     // curl prints the type GitHub sent; the picture is scaled from disk (never read
     // whole: an 8 MB screenshot is too big for that), which also gives its size.
     const mime = (await run($, ['curl', '-sfL', '--max-filesize', String(25 * 1024 * 1024), '-H', '@-', '-o', base, '-w', '%{content_type}', url],
@@ -549,6 +758,25 @@ async function loadPicture($: EngineInterface, url: string) {
     pictures.set(url, null) // too big, a video, or not reachable: shown as a link card
   }
   redraw()
+}
+
+// "Fix in a session": the plugin API cannot start a new session, so the issue goes to this
+// one as a prompt (like Push); turn.start/turn.complete below follow its state.
+async function fixIssue($: EngineInterface, x: any) {
+  const key = `${repoTop}|${x.number}`
+  fixes.set(key, { state: 'waiting' })
+  redraw()
+  const texts = [x.body ?? '', ...x.comments.map((c: any) => c.body ?? '')].join('\n')
+  const files: string[] = []
+  for (const m of texts.matchAll(ATTACHED)) {
+    const url = (m[2] ?? m[3])!
+    await loadPicture($, url)
+    const pic = pictures.get(url)
+    files.push(pic && pic !== 'loading' ? pic.file : url)
+  }
+  for (const m of texts.matchAll(LOG_LINK)) files.push(await fetchLog($, m[2]!).catch(() => m[2]!))
+  await $.prompt.submit({ text: ISSUE_STEPS(repoTop, x, files) } as any)
+    .catch((err: unknown) => { fixes.delete(key); redraw(); $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`) })
 }
 
 // The viewer's GitHub login: their comments sit on the right, as in a chat.
@@ -570,7 +798,7 @@ async function loadAvatar($: EngineInterface, login: string) {
   avatars.set(login, 'loading')
   try {
     await tempDir($)
-    const file = `${tmpDir}/github-panel-avatar-${login}`
+    const file = `${tmpDir}/reposide-avatar-${login}`
     const mime = (await run($, ['curl', '-sfL', '--max-filesize', '400000', '-o', file, '-w', '%{content_type}', `https://github.com/${login}.png?size=64`])).trim().split(';')[0]!
     if (!mime.startsWith('image/')) throw new Error(mime)
     const bytes = await $.fs.read(file, { as: 'bytes' })
@@ -613,7 +841,7 @@ const READ_CLIP_PS = [
   '  $f = [System.Windows.Forms.Clipboard]::GetFileDropList()',
   '  if ($f -and $f.Count) { $o.files = @($f) }',
   '  elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
-  '    $p = Join-Path $env:TEMP ("github-panel-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
+  '    $p = Join-Path $env:TEMP ("reposide-paste-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff") + ".png")',
   '    $img = [System.Windows.Forms.Clipboard]::GetImage(); $img.Save($p, [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose(); $o.image = $p',
   '  }',
   '  break } catch { Start-Sleep -Milliseconds 60 } }',
@@ -747,6 +975,10 @@ async function pollOnce($: EngineInterface, force: boolean) {
 const LANG: Record<string, string> = { ts: 'typescript', tsx: 'tsx', js: 'javascript', md: 'markdown', yml: 'yaml', kts: 'kotlin', glsl: 'glsl', sh: 'bash', py: 'python' }
 
 const open = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'GitHub', columns: 72, backgroundColor: C.pane })
+async function openCommand($: EngineInterface) {
+  await open($)
+  return { text: 'GitHub panel opened.' }
+}
 
 export const register: Register = on => {
   // Always in reach: a GitHub button in the row above Claude's message box (the app's own
@@ -773,7 +1005,9 @@ export const register: Register = on => {
   })
 
   on('session.start', async ($, e, next) => {
+    void $.session.id().then(id => { sessionId = id }, () => {})
     await $.command.register({ name: 'github', description: 'Show this repo (code, commits, PRs, issues, releases) in a side panel' })
+    await $.command.register({ name: 'reposide', description: 'Same as /github: show this repo in a side panel' })
     await $.command.register({ name: 'push', description: 'Commit, version, push and release everything in the repository being worked on, the usual way' })
     await $.command.register({ name: 'comment', description: 'Comment on the issue, PR or commit open in the GitHub panel (paste pictures too)' })
     void run($, ['gh', 'api', 'user', '-q', '.login']).then(t => { me = t.trim(); redraw() }, () => {})
@@ -795,10 +1029,8 @@ export const register: Register = on => {
     return { text: 'Pushing: Claude takes it from here.', context: [PUSH_STEPS(repoTop)] }
   })
 
-  on('command.run', { command: 'github' }, async $ => {
-    await open($)
-    return { text: 'GitHub panel opened.' }
-  })
+  on('command.run', { command: 'github' }, openCommand)
+  on('command.run', { command: 'reposide' }, openCommand)
 
   // The watcher lives while the panel is open; closing the panel ends it.
   on('ui.close', async ($, e, next) => {
@@ -826,7 +1058,7 @@ export const register: Register = on => {
     if (!isComment) return next(e)
     const v = await read($, view)
     const d = v.stack[v.stack.length - 1]
-    if (!d || d.kind === 'release') return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
+    if (!d || d.kind === 'release' || d.kind === 'log' || d.kind === 'image') return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
     const text = (e.command?.name === 'comment' ? e.command.args ?? '' : (e.text ?? '').replace(/^\/comment\s?/, '')).trim()
     const files: string[] = []
     try {
@@ -843,7 +1075,7 @@ export const register: Register = on => {
           offset = part.next ?? part.nextOffset
         }
         if (!b64) continue
-        const path = `${await tempDir($)}/github-panel-comment-${Date.now()}-${i}.${type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`
+        const path = `${await tempDir($)}/reposide-comment-${Date.now()}-${i}.${type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`
         await writeBase64($, path, b64)
         files.push(path)
       }
@@ -873,6 +1105,19 @@ export const register: Register = on => {
     if (dir) void follow($, dir)
     else if (/\b(git|gh)\b/.test(cmd)) void poll($, true)
     return ran
+  })
+  // An issue handed to Claude: its turn starting and ending shows on the issue's row.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    const n = /Fix GitHub issue #(\d+) of the repository/.exec(e.text)?.[1]
+    const fx = n && fixes.get(`${repoTop}|${n}`)
+    if (fx) { fixes.set(`${repoTop}|${n}`, { state: 'running', turn: e.turnId }); redraw() }
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined)
+      for (const [k, fx] of fixes) if (fx.turn === e.turnId) { fixes.set(k, { state: e.isAborted ? 'stopped' : 'done' }); redraw() }
+    return next(e)
   })
   // Editing a file in another repository moves the panel there too.
   for (const tool of ['Edit', 'Write', 'NotebookEdit'] as const) {
@@ -1061,6 +1306,24 @@ export const register: Register = on => {
       )
     }
 
+    // --- release radar: last release, commits since, the guessed next version, Modrinth ---
+    const rels = await get('releases', true, () => releasesOf($)).catch(() => [] as Row[])
+    const latest = rels.find(r => r.state?.text === 'Latest') ?? rels[0]
+    const since = latest ? await get(`since|${latest.key}`, false, () => sinceOf($, latest.key)).catch(() => null) : null
+    const next = latest && since ? nextVersion(latest.key, since) : null
+    void loadModrinth($).catch(() => {})
+    const slug = modrinthSlug.get(repoTop)
+    const mr = slug && slug !== 'loading' ? modrinth.get(slug)?.value : null
+    const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n))
+    const radar = (latest || mr) && (
+      <Box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap" alignItems="center">
+        {latest && <Text size="caption" color={C.subtle}>◇ <Text bold color={C.text}>{latest.key}</Text></Text>}
+        {since && <Text size="caption" color={C.subtle}>{`${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}</Text>}
+        {next && <Text size="caption" color={C.subtle}>next <Text bold color={ORANGE}>{next.version}</Text>{` (${next.level})`}</Text>}
+        {mr && <Text size="caption" color={C.subtle}>Modrinth <Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text>, <Text bold color={C.text}>{count(mr.downloads)}</Text> downloads</Text>}
+      </Box>
+    )
+
     // --- header ---
     const header = (
       <Box flexDirection="column" gap={1}>
@@ -1079,6 +1342,7 @@ export const register: Register = on => {
           {local && local.ahead > 0 && chip('push', `↑ ${local.ahead} to push`, '↑ Push now', C.open, PUSH_STEPS(repoTop))}
           {local && local.behind > 0 && <Text size="caption" color={C.closed}>↓ {local.behind} to pull</Text>}
         </Box>
+        {radar}
         {repo && repo.languages.length > 0 && Svg && (
           <Box flexDirection="column" gap={0} paddingTop={1}>
             {roundBar('langbar', repo.languages.map(l => ({ color: l.color, grow: l.share, alt: `${l.name} ${Math.round(l.share * 100)}%` })), 6)}
@@ -1146,6 +1410,59 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Crash-report cards under an issue's conversation: one per attached log or pasted crash.
+    const crashCards = (x: any) => {
+      const ids: string[] = []
+      ;[x.body ?? '', ...x.comments.map((c: any) => c.body ?? '')].forEach((t: string, ti: number) => {
+        for (const m of t.matchAll(LOG_LINK)) { ids.push(m[2]!); void loadLog($, m[2]!) }
+        ;[...t.matchAll(/(`{3,})[^\n]*\n([\s\S]*?)\n\1/g)].forEach((m, bi) => {
+          if (!CRASHY.test(m[2]!)) return
+          const id = `block:${x.number}:${ti}-${bi}`
+          if (!crashLogs.has(id)) crashLogs.set(id, { name: ti ? `Log in reply ${ti}` : 'Log in the issue', text: m[2]! })
+          ids.push(id)
+        })
+      })
+      if (!ids.length) return null
+      void loadCrashCtx($)
+      const ctx = crashCtx.get(repoTop)
+      return ids.map(id => {
+        const log = crashLogs.get(id)
+        if (!log || log === 'loading') return <Text key={`crash:${id}`} size="caption" color={C.subtle} italic>Loading the log…</Text>
+        let p = log.text !== undefined ? parsed.get(id) : undefined
+        if (!p && log.text !== undefined) {
+          p = parseCrash(log.text, ctx && ctx !== 'loading' ? ctx : { pkg: '', modId: '', pins: '' })
+          if (ctx && ctx !== 'loading') parsed.set(id, p)
+        }
+        return (
+          <Box key={`crash:${id}`} flexDirection="column" gap={0} paddingX={1} paddingY={rich ? 1 : 0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
+            <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
+              {icon('file', C.subtle, 14)}
+              <Text size="caption" bold>{log.name}</Text>
+              {p && p.modCount > 0 && <Text size="caption" color={C.subtle}>{`${p.modCount} mods`}</Text>}
+              {log.error && <Text size="caption" color={C.subtle}>{`could not be loaded: ${log.error}`}</Text>}
+              <Box flexGrow={1} />
+              {log.text !== undefined && action(`log:${id}`, 'file', 'Whole log', () => push({ kind: 'log', id }))}
+              {log.text !== undefined && action(`logclaude:${id}`, 'play', 'Give to Claude', () => void logToClaude($, id, String(x.number)))}
+            </Box>
+            {p?.exception && <Text mono size="caption" color={C.closed}>{p.exception}</Text>}
+            {p?.frame && <Text mono size="caption" color={C.text}>{`at ${p.frame}`}</Text>}
+            {p && p.mods.length > 0 && (
+              <Box flexDirection="row" columnGap={2} flexWrap="wrap">
+                {p.mods.map(m => {
+                  const off = m.pin !== undefined && !pinMatches(m.version, m.pin)
+                  return <Text size="caption" color={off ? C.closed : C.subtle}>{`${m.id} ${m.version}${off ? ` ≠ ${m.pin}` : m.pin ? ' ✓' : ''}`}</Text>
+                })}
+              </Box>
+            )}
+            {p?.env.map(([k, val]) => <Text size="caption" color={C.subtle}><Text bold color={C.text}>{k}</Text>{` ${val}`}</Text>)}
+          </Box>
+        )
+      })
+    }
+    const fixMark = (n: string) => {
+      const fx = fixes.get(`${repoTop}|${n}`)
+      return fx ? <Text size="caption" color={FIX_STATE[fx.state][1]}>{FIX_STATE[fx.state][0]}</Text> : null
+    }
     // --- list rows, GitHub's issue list ---
     const row = (r: Row) => {
       const isNew = !!r.seenKey && unread.has(r.seenKey)
@@ -1165,6 +1482,8 @@ export const register: Register = on => {
             <Box flexDirection="row" columnGap={1} flexWrap="wrap">
               {r.id && <Text mono size="caption" color={C.subtle}>{r.id}</Text>}
               <Text color={C.subtle} size="caption">{r.meta}</Text>
+              {r.open.kind === 'issue' && fixMark(r.open.id)}
+              {r.claude && <Text size="caption" color={ORANGE}>✳ Claude</Text>}
               {r.plus !== undefined && <Text size="caption" color={C.open}>+{r.plus}</Text>}
               {r.minus !== undefined && <Text size="caption" color={C.closed}>−{r.minus}</Text>}
             </Box>
@@ -1228,7 +1547,7 @@ export const register: Register = on => {
     // A small action: icon + label in one row, the label the button; tinted on hover.
     // Hover = the button: anything drawn outside a Button (an icon, a pill) is not lit by
     // its hover, so a small action's glyph is part of the button's own text.
-    const ACTION_GLYPH: Record<string, string> = { pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
+    const ACTION_GLYPH: Record<string, string> = { play: '▶', file: '≡', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
     const action = (key: string, ic: string, label: string, onPress: (e: any) => void, color = C.muted) => (
       <Button key={key} plain onPress={onPress}><Text size="caption" color={color}>{`${ACTION_GLYPH[ic] ?? ''} ${label}`.trim()}</Text></Button>
     )
@@ -1324,7 +1643,27 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const diffFiles = (diff: string) => splitDiff(diff).map(([path, body, plus, minus]) => (
+    // A changed picture: before and after side by side (revs: [old, new]) instead of "binary".
+    const beforeAfter = (path: string, part: string, revs: [string, string]) => (
+      <Box flexDirection="row" columnGap={2} rowGap={1} flexWrap="wrap" paddingX={1}>
+        {(['Before', 'After'] as const).map((label, i) => {
+          const rev = (i === 0 ? !/^new file mode/m.test(part) : !/^deleted file mode/m.test(part)) ? revs[i] : ''
+          if (rev && repo) void loadRevPic($, rev, path, `${repo.owner}/${repo.name}`)
+          const pic = rev ? revPics.get(`${rev}:${path}`) : null
+          const W = pic && pic !== 'loading' ? Math.min(220, pic.w) : 0
+          return (
+            <Box key={`ba:${path}:${label}`} flexDirection="column" gap={0}>
+              <Text size="caption" color={C.subtle}>{label}</Text>
+              {Svg && pic && pic !== 'loading'
+                ? <Svg alt={`${label}: ${path}`} width={W} height={Math.max(1, Math.round(W * pic.h / pic.w))}
+                    source={`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Math.max(1, Math.round(W * pic.h / pic.w))}"><image href="${pic.uri}" width="${W}" height="${Math.max(1, Math.round(W * pic.h / pic.w))}"/></svg>`} />
+                : <Text size="caption" color={C.subtle} italic>{!rev ? 'none' : pic === 'loading' || pic === undefined ? 'Loading…' : 'Could not be drawn'}</Text>}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+    const diffFiles = (diff: string, revs?: [string, string]) => splitDiff(diff).map(([path, body, plus, minus, part]) => (
       <Box key={`diff:${path}`} flexDirection="column" gap={0}>
         {rule(`rule:diff:${path}`)}
         <Box flexDirection="row" gap={1} alignItems="center" paddingX={1} paddingY={rich ? 1 : 0}>
@@ -1334,7 +1673,8 @@ export const register: Register = on => {
           <Text size="caption" color={C.open}>+{plus}</Text>
           <Text size="caption" color={C.closed}>−{minus}</Text>
         </Box>
-        {body ? <Code source={body} format="diff" path={path} /> : <Box paddingX={1}><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
+        {body ? <Code source={body} format="diff" path={path} />
+          : revs && PICTURE.test(path) ? beforeAfter(path, part, revs) : <Box paddingX={1}><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
       </Box>
     ))
     const title = (text: string, num?: string) => (
@@ -1526,6 +1866,18 @@ export const register: Register = on => {
           </Box>
         )
       }
+      if (d.kind === 'log') {
+        const log = crashLogs.get(d.id)
+        return (
+          <Box flexDirection="column" gap={1}>
+            {backBar('← Back')}
+            {/* shortcut: shows the first 80000 characters; the whole file goes to Claude via "Give to Claude" */}
+            {log && log !== 'loading' && log.text !== undefined
+              ? <Code source={cap(log.text)} path={log.name} />
+              : <Text color={C.subtle} italic>The log is not loaded any more. Open the issue again.</Text>}
+          </Box>
+        )
+      }
       if (d.kind === 'issue') {
         const x = await get(`issue|${d.id}`, true, () => issueOf($, d.id))
         void markSeen($, repo, `issue#${d.id}`)
@@ -1538,6 +1890,8 @@ export const register: Register = on => {
               {stateMark(st)}
               <Text size="caption" color={C.subtle}><Text bold color={C.text}>{x.author?.login}</Text> opened this {ago(x.createdAt)}{x.comments.length ? `, ${x.comments.length} ${x.comments.length === 1 ? 'reply' : 'replies'}` : ''}</Text>
               {stateAction(d, x.state === 'OPEN' ? 'open' : 'closed')}
+              {fixMark(d.id)}
+              {x.state === 'OPEN' && action(`fix:${d.id}`, 'play', 'Fix in a session', () => void fixIssue($, x))}
             </Box>
             {(x.labels?.length ?? 0) > 0 && (
               <Box flexDirection="row" gap={1} flexWrap="wrap">
@@ -1547,6 +1901,7 @@ export const register: Register = on => {
             {comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d })}
             {x.comments.map((c: any, i: number) =>
               comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url)))}
+            {crashCards(x)}
             {dock(d)}
           </Box>
         )
@@ -1565,7 +1920,7 @@ export const register: Register = on => {
         let inner
         if (v.sub === 'files') {
           const diff = await get(`prdiff|${d.id}`, true, () => prDiffOf($, d.id))
-          inner = diffFiles(diff)
+          inner = diffFiles(diff, [x.baseRefOid, x.headRefOid])
         } else if (v.sub === 'commits') {
           inner = list(x.commits.map((c: any) => ({
             key: c.oid, id: c.oid.slice(0, 7), title: c.messageHeadline, icon: { name: 'commit', color: C.muted },
@@ -1609,6 +1964,8 @@ export const register: Register = on => {
         const x = await get(`commit|${d.id}`, false, () => commitOf($, d.id))
         const [headline = '', ...rest] = x.message.split('\n')
         const files = splitDiff(x.diff)
+        const made = SESSION_OF(x.message)
+        const ask = `Explain commit ${x.sha} of the repository I am working on${repoTop ? ` (${repoTop})` : ''}: "${headline}" by ${x.who}, ${x.when}. Files: ${files.map(f => `${f[0]} +${f[2]} -${f[3]}`).join(', ')}. Read it with \`git show ${x.sha}\`, tell me what it changes and why, and anything that looks wrong. Change nothing.`
         return (
           <Box flexDirection="column" gap={1}>
             {backBar(`← ${from}`)}
@@ -1618,11 +1975,22 @@ export const register: Register = on => {
               {icon('commit', C.subtle, 14)}
               <Text size="caption" color={C.subtle}><Text bold color={C.text}>{x.who}</Text> committed {ago(x.when)}</Text>
               <Text mono size="caption" color={C.subtle}>{x.sha.slice(0, 7)}</Text>
+              <Box flexGrow={1} />
+              {action(`askcommit:${x.sha}`, 'play', 'Ask Claude about this commit', () => void $.prompt.submit({ text: ask } as any)
+                .catch((err: unknown) => $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`)))}
             </Box>
+            {(CLAUDE_CO.test(x.message) || made) && (
+              <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
+                <Text size="caption" color={ORANGE}>✳ Made with Claude</Text>
+                {made && <Text size="caption" color={C.subtle}>{made === sessionId ? 'in this session' : <Text>in session <Text mono>{made.slice(0, 8)}</Text></Text>}</Text>}
+                {made && made !== sessionId && action(`asksession:${x.sha}`, 'play', 'Ask that session', () => void $.session.send({ to: { sessionId: made }, text: ask } as any)
+                  .then((r: any) => $.ui.toast(r?.isDelivered === false ? 'Not delivered: that session is not running' : 'Sent to the session that made it'), (err: unknown) => $.ui.toast(`Not sent: ${String(err).slice(0, 120)}`)))}
+              </Box>
+            )}
             <Text size="caption" color={C.subtle}>
               {files.length} {files.length === 1 ? 'file' : 'files'} changed <Text color={C.open}>+{files.reduce((a, f) => a + f[2], 0)}</Text> <Text color={C.closed}>−{files.reduce((a, f) => a + f[3], 0)}</Text>
             </Text>
-            {diffFiles(x.diff)}
+            {diffFiles(x.diff, [x.parent, x.sha])}
             {(await get(`ccomments|${d.id}`, true, () => commitCommentsOf($, d.id)).catch(() => [] as any[])).map((c: any, i: number) =>
               comment(`cc${i}`, c.user?.login ?? '?', c.created_at, c.body + (c.path ? `\n\n*on ${c.path}${c.line ? ` line ${c.line}` : ''}*` : ''), 'commented', false, { type: 'cc', id: String(c.id), d }))}
             {dock(d)}

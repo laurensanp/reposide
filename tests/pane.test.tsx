@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 const PANE = {
-  plugin: 'github-panel', component: 'Pane', requestId: 'github-panel',
+  plugin: 'reposide', component: 'Pane', requestId: 'reposide',
   props: { title: 'GitHub', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
@@ -28,7 +28,7 @@ const OUT: [RegExp, string][] = [
   [/^gh issue view 3/, JSON.stringify(ISSUE_VIEW)],
   [/^gh pr view 4/, JSON.stringify({ ...PR, state: 'CLOSED', body: 'Interop fixes', createdAt: '2026-11-16T00:00:00Z', reviews: [], files: [], commits: [], baseRefName: 'main', headRefName: 'fix', isCrossRepository: true, headRepositoryOwner: { login: 'x' },
     comments: [{ author: { login: 'o' }, body: 'Thanks, most of it went in', createdAt: '2026-11-22T15:31:20Z', url: 'https://github.com/o/r/pull/4#issuecomment-888' }] })],
-  [/^git log/, ['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', 'VIRIS 0.5.0'].join('\t')],
+  [/^git log/, ['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', '', 'VIRIS 0.5.0'].join('\t')],
 ]
 
 test('tabs draw, an issue opens inside the panel', async ($, on) => {
@@ -279,7 +279,7 @@ test('the Push button above the prompt starts the push steps', async ($, on) => 
   on('session.start', (_, e) => ({ cwd: (e as any).cwd }) as any)
   on('ui.open', () => ({ value: { isPlaced: true } }) as any)
   await ($ as any).session.start({ cwd: 'C:/x/repo' })
-  const ui = await $.ui.mount({ plugin: 'github-panel', component: 'AbovePrompt', surface: 'desktop', props: {} } as any)
+  const ui = await $.ui.mount({ plugin: 'reposide', component: 'AbovePrompt', surface: 'desktop', props: {} } as any)
   await ui.press({ key: 'band:push' })
   for (let i = 0; i < 50 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
   expect(asked[0]).toContain('Push all current progress')
@@ -392,5 +392,151 @@ test('the panel keeps itself fresh in a session that did not start in a reposito
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   for (let i = 0; i < 50 && !timers; i++) await new Promise(r => setTimeout(r, 10))
   expect(timers, 'the drawn panel starts its refresh').toBe(1)
+  await ui.unmount()
+})
+
+test('Fix in a session hands Claude the issue and shows its state on the row', async ($, on) => {
+  const asked: string[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('turn.start', (_, e) => ({ turnId: (e as any).turnId }) as any)
+  on('turn.complete', () => ({ text: '' }) as any)
+  const body = 'Crashes on join\n[latest.log](https://github.com/user-attachments/files/123/latest.log)'
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    if (/^gh issue view 3/.test(cmd)) return { value: { exitCode: 0, stdout: JSON.stringify({ ...ISSUE_VIEW, body }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'fix:3' }); await ui.press({ key: 'fix:3' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(asked[0]).toContain('Fix GitHub issue #3')
+  expect(asked[0]).toContain('Fixes #3')
+  expect(asked[0]).toContain('Fixed in 0.5.0') // the comment
+  expect(asked[0]).toContain('latest.log') // the attached log, as a local copy or its link
+  expect(await seen({ type: 'Text', text: /Claude queued/ }), 'queued').toBeDefined()
+  await ($ as any).turn.start({ text: asked[0], turnId: 't1' })
+  expect(await seen({ type: 'Text', text: /Claude working/ }), 'running').toBeDefined()
+  await ($ as any).turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await ui.press({ key: 'back' })
+  expect(await seen({ type: 'Text', text: /Claude done/ }), 'done on the row').toBeDefined()
+  await ui.unmount()
+})
+
+test('a crash report pasted in an issue shows as a card with Whole log and Give to Claude', async ($, on) => {
+  const asked: string[] = []
+  const written: string[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('fs.list', () => ({ value: [] }) as any)
+  on('fs.write', (_, e) => (written.push((e as any).path), { value: undefined }) as any)
+  const body = 'It crashed:\n```\n---- Minecraft Crash Report ----\njava.lang.NullPointerException: boom\n\tat com.mymod.Thing.run(Thing.java:3)\n```'
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (/^gh issue view 3/.test(cmd)) return ok(JSON.stringify({ ...ISSUE_VIEW, body }))
+    if (cmd === 'git ls-files') return ok('src/main/java/com/mymod/Thing.java\n')
+    if (cmd.startsWith('cmd /d /c echo')) return ok('C:/Temp\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  expect(await seen({ type: 'Text', text: /NullPointerException: boom/ }), 'exception').toBeDefined()
+  expect(await seen({ type: 'Text', text: /at com\.mymod\.Thing\.run/ }), 'own frame').toBeDefined()
+  await ui.press({ key: 'logclaude:block:3:0-0' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(written[0]).toContain('reposide-log-issue3')
+  expect(asked[0]).toContain('C:/Temp/reposide-log-issue3-0-0.txt')
+  await ui.press({ key: 'log:block:3:0-0' })
+  expect(await seen({ type: 'Code' }), 'whole log').toBeDefined()
+  await ui.unmount()
+})
+
+test('a changed picture in a commit shows before and after', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('fs.read', () => ({ value: { base64: 'iVBORw0KGgo=' } }))
+  const specs: string[] = []
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const env = (e as any).env ?? (e as any).init?.env ?? {}
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00New icon')
+    if (cmd.startsWith('git show --format= --patch')) return ok('diff --git a/icon.png b/icon.png\nindex 1..2 100644\nBinary files a/icon.png and b/icon.png differ\n')
+    if (env.GP_SPEC) { specs.push(env.GP_SPEC); return ok('') }
+    if (env.GP_IN) return ok('200 100 200 100')
+    if (cmd.startsWith('cmd /d /c echo')) return ok('C:/Temp\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  expect(await seen({ type: 'Svg', alt: 'Before: icon.png' }), 'before').toBeDefined()
+  expect(await seen({ type: 'Svg', alt: 'After: icon.png' }), 'after').toBeDefined()
+  expect(specs.sort()).toEqual(['abc1234ff:icon.png', 'abc1234ff^:icon.png'])
+  await ui.unmount()
+})
+
+test('a commit made with Claude is marked, links to its session and can be asked about', async ($, on) => {
+  const asked: string[] = []
+  const sentTo: any[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('session.send', (_, e) => (sentTo.push(e), { isDelivered: true }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', () => ({ value: undefined }) as any)
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd.startsWith('git log -50')) return ok(['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', 'Claude <noreply@anthropic.com>', 'Faster LODs'].join('\t') + '\n')
+    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00Faster LODs\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: 5f2c9a10-other')
+    if (cmd.startsWith('git show --format= --patch')) return ok('diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-a\n+b\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
+  expect(await seen({ type: 'Text', text: /✳ Claude/ }), 'mark on the row').toBeDefined()
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  expect(await seen({ type: 'Text', text: /Made with Claude/ }), 'made with Claude').toBeDefined()
+  await seen({ key: 'askcommit:abc1234ff' }); await ui.press({ key: 'askcommit:abc1234ff' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(asked[0]).toContain('abc1234ff')
+  expect(asked[0]).toContain('a.ts +1 -1')
+  await ui.press({ key: 'asksession:abc1234ff' })
+  for (let i = 0; i < 100 && !sentTo.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(JSON.stringify(sentTo[0]?.to)).toContain('5f2c9a10-other')
   await ui.unmount()
 })
