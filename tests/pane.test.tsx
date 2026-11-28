@@ -28,7 +28,7 @@ const OUT: [RegExp, string][] = [
   [/^gh issue view 3/, JSON.stringify(ISSUE_VIEW)],
   [/^gh pr view 4/, JSON.stringify({ ...PR, state: 'CLOSED', body: 'Interop fixes', createdAt: '2026-11-16T00:00:00Z', reviews: [], files: [], commits: [], baseRefName: 'main', headRefName: 'fix', isCrossRepository: true, headRepositoryOwner: { login: 'x' },
     comments: [{ author: { login: 'o' }, body: 'Thanks, most of it went in', createdAt: '2026-11-22T15:31:20Z', url: 'https://github.com/o/r/pull/4#issuecomment-888' }] })],
-  [/^git log/, ['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', 'VIRIS 0.5.0'].join('\t')],
+  [/^git log/, ['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', '', 'VIRIS 0.5.0'].join('\t')],
 ]
 
 test('tabs draw, an issue opens inside the panel', async ($, on) => {
@@ -500,5 +500,43 @@ test('a changed picture in a commit shows before and after', async ($, on) => {
   expect(await seen({ type: 'Svg', alt: 'Before: icon.png' }), 'before').toBeDefined()
   expect(await seen({ type: 'Svg', alt: 'After: icon.png' }), 'after').toBeDefined()
   expect(specs.sort()).toEqual(['abc1234ff:icon.png', 'abc1234ff^:icon.png'])
+  await ui.unmount()
+})
+
+test('a commit made with Claude is marked, links to its session and can be asked about', async ($, on) => {
+  const asked: string[] = []
+  const sentTo: any[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('session.send', (_, e) => (sentTo.push(e), { isDelivered: true }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', () => ({ value: undefined }) as any)
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd.startsWith('git log -50')) return ok(['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', 'Claude <noreply@anthropic.com>', 'Faster LODs'].join('\t') + '\n')
+    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00Faster LODs\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: 5f2c9a10-other')
+    if (cmd.startsWith('git show --format= --patch')) return ok('diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-a\n+b\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
+  expect(await seen({ type: 'Text', text: /✳ Claude/ }), 'mark on the row').toBeDefined()
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  expect(await seen({ type: 'Text', text: /Made with Claude/ }), 'made with Claude').toBeDefined()
+  await seen({ key: 'askcommit:abc1234ff' }); await ui.press({ key: 'askcommit:abc1234ff' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(asked[0]).toContain('abc1234ff')
+  expect(asked[0]).toContain('a.ts +1 -1')
+  await ui.press({ key: 'asksession:abc1234ff' })
+  for (let i = 0; i < 100 && !sentTo.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(JSON.stringify(sentTo[0]?.to)).toContain('5f2c9a10-other')
   await ui.unmount()
 })
