@@ -50,6 +50,7 @@ Paste this into Claude Code:
 - **Fix in a session** (on an open issue): Claude gets the issue, its comments, pictures and attached logs, fixes it and commits with `Fixes #n`; the issue's row shows whether Claude is queued, working or done.
 - **Crash reports**: logs and crash reports attached to an issue (or pasted in it) show as a card with the exception, the first line in the repo's own code, mod versions that differ from the ones the project uses, and the player's GPU, Java, launcher and shader pack; **Whole log** opens it, **Give to Claude** hands it over.
 - **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the Modrinth project's status and downloads when the README or CLAUDE.md links one.
+- **Before and after**: a changed picture in a commit or a pull request's Files shows the old and the new one side by side.
 - The tabs always stay on one row: in a narrow panel the counts go first, then the names of the tabs that aren't open.
 
 ## What runs in the background
@@ -63,6 +64,7 @@ On Windows it starts small PowerShell scripts. All of them are in [`hooks/regist
 | Key watcher (`PASTE_WATCH_PS`) | While the panel is open in the desktop app; stopped when you close the panel | Every 25 ms it checks whether Ctrl+V, Ctrl/Shift+Enter or mouse buttons 4/5 (back/forward) are held down (key state only, it records no typing). Mouse buttons 4/5 go back and forward in the panel while it has focus. The app itself also uses these buttons for its own back/forward, so it may react too. On Ctrl+V while Claude is the window in front, it reads the clipboard once: copied files are passed as paths, a copied picture is saved as a PNG in `%TEMP%`. The panel uses it only when the panel itself has focus. |
 | File picker (`PICK_FILES_PS`) | When you click **+ → Upload a file** | Opens the normal Windows file dialog and returns the files you chose. |
 | Clipboard read (`READ_CLIP_PS`) | When you click **+ → Paste from clipboard** | Reads the clipboard once, like the watcher. |
+| Old picture copy (`REV_FILE_PS`) | When a commit or PR changes a picture | Writes the picture as it was at that commit (`git show`) to `%TEMP%`, so before and after can be shown. |
 | Picture shrink (`SHRINK_PS`) | When a picture is shown | Scales a picture down with Windows' own System.Drawing so it fits the panel; your original file is not changed. |
 
 Pictures from private repositories are downloaded with your `gh` token into `%TEMP%` (files named `github-panel-*`), so they can be shown in the panel.

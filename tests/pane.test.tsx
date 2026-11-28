@@ -470,3 +470,35 @@ test('a crash report pasted in an issue shows as a card with Whole log and Give 
   expect(await seen({ type: 'Code' }), 'whole log').toBeDefined()
   await ui.unmount()
 })
+
+test('a changed picture in a commit shows before and after', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('fs.read', () => ({ value: { base64: 'iVBORw0KGgo=' } }))
+  const specs: string[] = []
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const env = (e as any).env ?? (e as any).init?.env ?? {}
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00New icon')
+    if (cmd.startsWith('git show --format= --patch')) return ok('diff --git a/icon.png b/icon.png\nindex 1..2 100644\nBinary files a/icon.png and b/icon.png differ\n')
+    if (env.GP_SPEC) { specs.push(env.GP_SPEC); return ok('') }
+    if (env.GP_IN) return ok('200 100 200 100')
+    if (cmd.startsWith('cmd /d /c echo')) return ok('C:/Temp\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  expect(await seen({ type: 'Svg', alt: 'Before: icon.png' }), 'before').toBeDefined()
+  expect(await seen({ type: 'Svg', alt: 'After: icon.png' }), 'after').toBeDefined()
+  expect(specs.sort()).toEqual(['abc1234ff:icon.png', 'abc1234ff^:icon.png'])
+  await ui.unmount()
+})

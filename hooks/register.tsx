@@ -257,7 +257,7 @@ const fileOf = async ($: EngineInterface, path: string) => cap(await run($, ['gi
 const issueOf = ($: EngineInterface, n: string) =>
   json($, ['gh', 'issue', 'view', n, '--json', 'number,title,state,stateReason,author,body,comments,labels,createdAt,assignees'])
 const prOf = ($: EngineInterface, n: string) =>
-  json($, ['gh', 'pr', 'view', n, '--json', 'number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles'])
+  json($, ['gh', 'pr', 'view', n, '--json', 'number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles,baseRefOid,headRefOid'])
 const prDiffOf = async ($: EngineInterface, n: string) => cap(await run($, ['gh', 'pr', 'diff', n]))
 const releaseOf = ($: EngineInterface, tag: string) =>
   json($, ['gh', 'release', 'view', tag, '--json', 'tagName,name,body,publishedAt,author,assets,isPrerelease,isDraft'])
@@ -267,26 +267,26 @@ async function commitOf($: EngineInterface, sha: string) {
     const head = await run($, ['git', 'show', '-s', '--format=%H%x00%an%x00%aI%x00%B', sha])
     const [full = '', who = '', when = '', message = ''] = head.split('\0')
     const diff = await run($, ['git', 'show', '--format=', '--patch', sha])
-    return { sha: full.trim(), who, when, message: message.trim(), diff: cap(diff) }
+    return { sha: full.trim(), parent: `${full.trim()}^`, who, when, message: message.trim(), diff: cap(diff) }
   } catch {
     // Not in the local clone (a fork's PR commit): ask GitHub.
     const c = await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}`])
     const diff = await run($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}`, '-H', 'Accept: application/vnd.github.diff'])
-    return { sha: c.sha, who: c.commit.author.name, when: c.commit.author.date, message: c.commit.message, diff: cap(diff) }
+    return { sha: c.sha, parent: c.parents?.[0]?.sha ?? '', who: c.commit.author.name, when: c.commit.author.date, message: c.commit.message, diff: cap(diff) }
   }
 }
 
 const commitCommentsOf = async ($: EngineInterface, sha: string) =>
   (await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}/comments`]).catch(() => [])) as any[]
 
-/** One unified diff split per file: [path, its hunks]. */
-function splitDiff(diff: string): [string, string, number, number][] {
+/** One unified diff split per file: [path, its hunks, +, -, the file's whole part]. */
+function splitDiff(diff: string): [string, string, number, number, string][] {
   return diff.split(/^(?=diff --git )/m).filter(Boolean).map(part => {
     const path = part.match(/^diff --git a\/(.+?) b\//)?.[1] ?? 'file'
     const body = part.slice(part.search(/^@@/m) >= 0 ? part.search(/^@@/m) : part.length)
     const plus = (body.match(/^\+(?!\+\+)/gm) ?? []).length
     const minus = (body.match(/^-(?!--)/gm) ?? []).length
-    return [path, body, plus, minus]
+    return [path, body, plus, minus, part]
   })
 }
 
@@ -576,6 +576,35 @@ async function shrinkPicture($: EngineInterface, path: string, maxSide: number, 
     if (bytes && bytes.base64.length < budget) return { uri: `data:image/jpeg;base64,${bytes.base64}`, w, h, ow, oh }
   }
   return null
+}
+// A picture as it was at a revision, for before/after in diffs. process.run hands back
+// text only, so PowerShell copies git's output byte for byte into a file in %TEMP%.
+const REV_FILE_PS = [
+  '$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = "git"; $p.StartInfo.Arguments = "show `"$env:GP_SPEC`""',
+  '$p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; [void]$p.Start()',
+  '$f = [IO.File]::Create($env:GP_OUT); $p.StandardOutput.BaseStream.CopyTo($f); $f.Close(); $p.WaitForExit(); exit $p.ExitCode',
+].join('\n')
+const revPics = new Map<string, Shrunk | null | 'loading'>()
+async function loadRevPic($: EngineInterface, rev: string, path: string, repo: string) {
+  const key = `${rev}:${path}`
+  if (revPics.has(key)) return
+  revPics.set(key, 'loading')
+  try {
+    await tempDir($)
+    const file = `${tmpDir}/github-panel-rev-${rev.replace('^', 'p').replace(/\W/g, '').slice(-14)}-${path.replace(/[^\w.-]/g, '_').slice(-60)}`
+    const r = await $.process.run(['powershell', '-NoProfile', '-Command', REV_FILE_PS],
+      { env: { GP_SPEC: `${rev}:${path}`, GP_OUT: file }, timeoutMs: 60000, ...(repoDir ? { cwd: repoDir } : {}) })
+    if (r.exitCode !== 0) {
+      // Not in the local clone (a fork's PR): GitHub's copy, with the gh login.
+      const token = (await run($, ['gh', 'auth', 'token'])).trim()
+      await run($, ['curl', '-sfL', '--max-filesize', String(25 * 1024 * 1024), '-H', '@-', '-H', 'Accept: application/vnd.github.raw', '-o', file,
+        `https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(rev)}`], `Authorization: token ${token}\n`)
+    }
+    revPics.set(key, await shrinkPicture($, file, 300, 80, 30000))
+  } catch {
+    revPics.set(key, null)
+  }
+  redraw()
 }
 const shrinkToDataUri = async ($: EngineInterface, path: string, maxSide: number, budget = 60000) => (await shrinkPicture($, path, maxSide, 80, budget))?.uri ?? null
 
@@ -1602,7 +1631,27 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const diffFiles = (diff: string) => splitDiff(diff).map(([path, body, plus, minus]) => (
+    // A changed picture: before and after side by side (revs: [old, new]) instead of "binary".
+    const beforeAfter = (path: string, part: string, revs: [string, string]) => (
+      <Box flexDirection="row" columnGap={2} rowGap={1} flexWrap="wrap" paddingX={1}>
+        {(['Before', 'After'] as const).map((label, i) => {
+          const rev = (i === 0 ? !/^new file mode/m.test(part) : !/^deleted file mode/m.test(part)) ? revs[i] : ''
+          if (rev && repo) void loadRevPic($, rev, path, `${repo.owner}/${repo.name}`)
+          const pic = rev ? revPics.get(`${rev}:${path}`) : null
+          const W = pic && pic !== 'loading' ? Math.min(220, pic.w) : 0
+          return (
+            <Box key={`ba:${path}:${label}`} flexDirection="column" gap={0}>
+              <Text size="caption" color={C.subtle}>{label}</Text>
+              {Svg && pic && pic !== 'loading'
+                ? <Svg alt={`${label}: ${path}`} width={W} height={Math.max(1, Math.round(W * pic.h / pic.w))}
+                    source={`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Math.max(1, Math.round(W * pic.h / pic.w))}"><image href="${pic.uri}" width="${W}" height="${Math.max(1, Math.round(W * pic.h / pic.w))}"/></svg>`} />
+                : <Text size="caption" color={C.subtle} italic>{!rev ? 'none' : pic === 'loading' || pic === undefined ? 'Loading…' : 'Could not be drawn'}</Text>}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+    const diffFiles = (diff: string, revs?: [string, string]) => splitDiff(diff).map(([path, body, plus, minus, part]) => (
       <Box key={`diff:${path}`} flexDirection="column" gap={0}>
         {rule(`rule:diff:${path}`)}
         <Box flexDirection="row" gap={1} alignItems="center" paddingX={1} paddingY={rich ? 1 : 0}>
@@ -1612,7 +1661,8 @@ export const register: Register = on => {
           <Text size="caption" color={C.open}>+{plus}</Text>
           <Text size="caption" color={C.closed}>−{minus}</Text>
         </Box>
-        {body ? <Code source={body} format="diff" path={path} /> : <Box paddingX={1}><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
+        {body ? <Code source={body} format="diff" path={path} />
+          : revs && PICTURE.test(path) ? beforeAfter(path, part, revs) : <Box paddingX={1}><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
       </Box>
     ))
     const title = (text: string, num?: string) => (
@@ -1858,7 +1908,7 @@ export const register: Register = on => {
         let inner
         if (v.sub === 'files') {
           const diff = await get(`prdiff|${d.id}`, true, () => prDiffOf($, d.id))
-          inner = diffFiles(diff)
+          inner = diffFiles(diff, [x.baseRefOid, x.headRefOid])
         } else if (v.sub === 'commits') {
           inner = list(x.commits.map((c: any) => ({
             key: c.oid, id: c.oid.slice(0, 7), title: c.messageHeadline, icon: { name: 'commit', color: C.muted },
@@ -1915,7 +1965,7 @@ export const register: Register = on => {
             <Text size="caption" color={C.subtle}>
               {files.length} {files.length === 1 ? 'file' : 'files'} changed <Text color={C.open}>+{files.reduce((a, f) => a + f[2], 0)}</Text> <Text color={C.closed}>−{files.reduce((a, f) => a + f[3], 0)}</Text>
             </Text>
-            {diffFiles(x.diff)}
+            {diffFiles(x.diff, [x.parent, x.sha])}
             {(await get(`ccomments|${d.id}`, true, () => commitCommentsOf($, d.id)).catch(() => [] as any[])).map((c: any, i: number) =>
               comment(`cc${i}`, c.user?.login ?? '?', c.created_at, c.body + (c.path ? `\n\n*on ${c.path}${c.line ? ` line ${c.line}` : ''}*` : ''), 'commented', false, { type: 'cc', id: String(c.id), d }))}
             {dock(d)}
