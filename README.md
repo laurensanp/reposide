@@ -49,11 +49,12 @@ Paste this into Claude Code:
 - **Commit** (the orange "● 1 uncommitted" in the panel's header, "Commit now" on hover): Claude commits the changes in small commits by topic, without a version bump or push. Everything is committed except secrets and build output.
 - **Fix in a session** (on an open issue): Claude gets the issue, its comments, pictures and attached logs, fixes it and commits with `Fixes #n`; the issue's row shows whether Claude is queued, working or done.
 - **Crash reports**: logs and crash reports attached to an issue (or pasted in it) show as a card with the exception, the first line in the repo's own code, mod versions that differ from the ones the project uses, and the player's GPU, Java, launcher and shader pack; **Whole log** opens it, **Give to Claude** hands it over.
+- **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the Modrinth project's status and downloads when the README or CLAUDE.md links one.
 - The tabs always stay on one row: in a narrow panel the counts go first, then the names of the tabs that aren't open.
 
 ## What runs in the background
 
-The panel only talks to GitHub through your own `gh` and `git`. It sends nothing anywhere else and stores only which items you have already seen (in Claude Code's own plugin storage).
+The panel only talks to GitHub through your own `gh` and `git`. The one exception is the release radar: when the README, CLAUDE.md or fabric.mod.json names a Modrinth project, it asks Modrinth's public API for that project's status and downloads (no login, at most every 30 minutes). It sends nothing anywhere else and stores only which items you have already seen (in Claude Code's own plugin storage).
 
 On Windows it starts small PowerShell scripts. All of them are in [`hooks/register.tsx`](hooks/register.tsx), readable as plain text:
 

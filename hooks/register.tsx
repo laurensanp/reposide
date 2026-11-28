@@ -155,6 +155,53 @@ async function commitsOf($: EngineInterface): Promise<Row[]> {
   })
 }
 
+// --- release radar ---
+// The next version from the commits since the last release. A heuristic on the messages,
+// not a rule: "breaking"/"!:" -> major, a new feature ("feat", "add", "new", "support") ->
+// minor, anything else -> patch; only docs/CI/CLAUDE.md commits -> none.
+export function nextVersion(tag: string, messages: string[]): { version: string; level: 'major' | 'minor' | 'patch' } | null {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(tag)
+  const real = messages.filter(s => !/^(docs|ci|chore)\b|^CLAUDE\.md:|^README\b/i.test(s.trim()))
+  if (!m || !real.length) return null
+  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const all = real.join('\n')
+  const level = /BREAKING CHANGE|^\w+(\([^)]*\))?!:|\bbreaking\b/im.test(all) ? 'major'
+    : /^feat\b|\b(add|adds|added|new|support|supports)\b/im.test(all) ? 'minor' : 'patch'
+  const version = level === 'major' ? `${maj + 1}.0.0` : level === 'minor' ? `${maj}.${min + 1}.0` : `${maj}.${min}.${pat + 1}`
+  return { version: `${tag.match(/^\D*/)?.[0] ?? ''}${version}`, level }
+}
+// Commits since a tag, each message whole (subject and body), from the local clone.
+const sinceOf = async ($: EngineInterface, tag: string) =>
+  (await run($, ['git', 'log', '--format=%B%x00', `${tag}..HEAD`])).split('\0').map(s => s.trim()).filter(Boolean)
+
+// The repo's Modrinth project: a modrinth.com link (or "Modrinth slug `x`") in README,
+// CLAUDE.md or fabric.mod.json. Read once per repository; the public API (no token)
+// is asked at most every 30 minutes.
+const modrinthSlug = new Map<string, string | null | 'loading'>()
+const modrinth = new Map<string, { at: number; value: { status: string; downloads: number; followers: number } | null }>()
+async function loadModrinth($: EngineInterface) {
+  const key = repoTop
+  if (!modrinthSlug.has(key)) {
+    modrinthSlug.set(key, 'loading')
+    const fmj = (await run($, ['git', 'ls-files', '*fabric.mod.json']).catch(() => '')).split('\n')[0] ?? ''
+    const texts = await Promise.all(['README.md', 'CLAUDE.md', ...(fmj ? [fmj] : [])].map(f => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')))
+    const all = texts.join('\n')
+    const slug = /modrinth\.com\/(?:mod|plugin|resourcepack|shader|datapack|modpack|project)\/([\w-]+)/i.exec(all)?.[1] ?? /Modrinth[^\n]*?slug `([\w-]+)`/i.exec(all)?.[1] ?? null
+    modrinthSlug.set(key, slug)
+    redraw()
+  }
+  const slug = modrinthSlug.get(key)
+  if (!slug || slug === 'loading') return
+  const hit = modrinth.get(slug)
+  if (hit && Date.now() - hit.at < 30 * 60000) return
+  modrinth.set(slug, { at: Date.now(), value: hit?.value ?? null })
+  try {
+    const p = JSON.parse(await run($, ['curl', '-sf', '--max-time', '15', '-A', 'github-panel', `https://api.modrinth.com/v2/project/${slug}`]))
+    modrinth.set(slug, { at: Date.now(), value: { status: p.status, downloads: p.downloads, followers: p.followers } })
+    redraw()
+  } catch {}
+}
+
 async function releasesOf($: EngineInterface): Promise<Row[]> {
   const list = await json($, ['gh', 'release', 'list', '-L', '30', '--json', 'tagName,name,publishedAt,isLatest,isDraft,isPrerelease'])
   return list.map((r: any) => ({
@@ -1219,6 +1266,24 @@ export const register: Register = on => {
       )
     }
 
+    // --- release radar: last release, commits since, the guessed next version, Modrinth ---
+    const rels = await get('releases', true, () => releasesOf($)).catch(() => [] as Row[])
+    const latest = rels.find(r => r.state?.text === 'Latest') ?? rels[0]
+    const since = latest ? await get(`since|${latest.key}`, false, () => sinceOf($, latest.key)).catch(() => null) : null
+    const next = latest && since ? nextVersion(latest.key, since) : null
+    void loadModrinth($).catch(() => {})
+    const slug = modrinthSlug.get(repoTop)
+    const mr = slug && slug !== 'loading' ? modrinth.get(slug)?.value : null
+    const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n))
+    const radar = (latest || mr) && (
+      <Box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap" alignItems="center">
+        {latest && <Text size="caption" color={C.subtle}>◇ <Text bold color={C.text}>{latest.key}</Text></Text>}
+        {since && <Text size="caption" color={C.subtle}>{`${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}</Text>}
+        {next && <Text size="caption" color={C.subtle}>next <Text bold color={ORANGE}>{next.version}</Text>{` (${next.level})`}</Text>}
+        {mr && <Text size="caption" color={C.subtle}>Modrinth <Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text>, <Text bold color={C.text}>{count(mr.downloads)}</Text> downloads</Text>}
+      </Box>
+    )
+
     // --- header ---
     const header = (
       <Box flexDirection="column" gap={1}>
@@ -1237,6 +1302,7 @@ export const register: Register = on => {
           {local && local.ahead > 0 && chip('push', `↑ ${local.ahead} to push`, '↑ Push now', C.open, PUSH_STEPS(repoTop))}
           {local && local.behind > 0 && <Text size="caption" color={C.closed}>↓ {local.behind} to pull</Text>}
         </Box>
+        {radar}
         {repo && repo.languages.length > 0 && Svg && (
           <Box flexDirection="column" gap={0} paddingTop={1}>
             {roundBar('langbar', repo.languages.map(l => ({ color: l.color, grow: l.share, alt: `${l.name} ${Math.round(l.share * 100)}%` })), 6)}
