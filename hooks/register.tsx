@@ -556,6 +556,102 @@ async function fetchLog($: EngineInterface, url: string): Promise<string> {
   logs.set(url, file)
   return file
 }
+
+// --- crash reports ---
+// Minecraft crash reports, latest.log and hs_err files attached to an issue (or pasted in a
+// code block) are read for the lines that matter. Anything not found is left out.
+const CRASHY = /---- Minecraft Crash Report ----|A fatal error has been detected by the Java Runtime|\[[\w .\/-]+\/(?:INFO|WARN|ERROR|FATAL)\]|^\s+at [\w$.\/]+\(/m
+type CrashCtx = { pkg: string; modId: string; pins: string } // pins: the repo's version texts, searched per mod
+type Crash = { exception?: string; frame?: string; mods: { id: string; version: string; pin?: string }[]; modCount: number; env: [string, string][] }
+const ENV: [string, RegExp][] = [
+  ['GPU', /^.*?\b(?:Graphics card #?\d*(?: name)?|GL Renderer|OpenGL Renderer|Backend API|GPU)\s*:\s*(.+)$/im],
+  ['Java', /^.*?\b(?:Java Version|JVM Version)\s*:\s*(.+)$/im],
+  ['Launcher', /^.*?\b(?:Launcher(?: name)?|Launched Version)\s*:\s*(.+)$/im],
+  ['OS', /^.*?\bOperating System\s*:\s*(.+)$/im],
+  ['Shader pack', /^.*?\b(?:Loaded Shaderpack|Using shaderpack|Shader ?pack(?: in use)?)\s*:\s*(.+)$/im],
+]
+export function parseCrash(text: string, ctx: CrashCtx): Crash {
+  const exception = /^\s*#\s+((?:EXCEPTION_|SIG)\w+.*)$/m.exec(text)?.[1]
+    ?? /(?:^|\s)((?:[a-zA-Z_$][\w$]*\.)+[\w$]*(?:Exception|Error|Throwable)\b(?::.*)?)$/m.exec(text)?.[1]
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const own = [ctx.pkg && `${esc(ctx.pkg)}\\.`, ctx.modId && `\\$${esc(ctx.modId)}\\$`].filter(Boolean).join('|')
+  const frame = (own ? new RegExp(`^\\s*at ([^\\s(]*(?:${own})[^\\s]*)`, 'm').exec(text)?.[1] : undefined)
+    ?? /^# Problematic frame:\s*\n#\s*(.+)$/m.exec(text)?.[1]
+  // latest.log lists "- id version" (sub-mods with |-- or \--), a crash report "\t\tid: Name version".
+  const all = new Map<string, string>()
+  for (const m of text.matchAll(/^\s*(?:-|\|--|\\--)\s+([a-z0-9_.-]+)\s+(\S+)\s*$/gm)) all.set(m[1]!, m[2]!)
+  for (const m of text.matchAll(/^\t+([a-z0-9_.-]+): .+ (\S+)$/gm)) all.set(m[1]!, m[2]!)
+  const mods: Crash['mods'] = []
+  for (const [id, version] of all) {
+    const pin = new RegExp(`\\b${esc(id)}(?:[_-]?version)?["']?\\s*[:=]?\\s*["']?[>=<~^ -]*v?(\\d+\\.\\d+(?:\\.\\d+)?(?:[-+][\\w.]+)?)`, 'i').exec(ctx.pins)?.[1]?.replace(/\.jar$/, '')
+    if (pin || id === ctx.modId) mods.push({ id, version, ...(pin ? { pin } : {}) })
+  }
+  const env = ENV.map(([k, re]) => [k, re.exec(text)?.[1]?.trim().slice(0, 140)] as [string, string | undefined]).filter((x): x is [string, string] => !!x[1])
+  return { ...(exception ? { exception: exception.trim().slice(0, 300) } : {}), ...(frame ? { frame: frame.trim() } : {}), mods, modCount: all.size, env }
+}
+// A log's version matches a pin when one starts with the other (0.9.3+mc26.3 vs 0.9.3).
+export const pinMatches = (version: string, pin: string) => version.startsWith(pin) || pin.startsWith(version)
+
+// The repo's own package (most common two folders under src/main/java), mod id and pinned versions.
+const crashCtx = new Map<string, CrashCtx | 'loading'>()
+async function loadCrashCtx($: EngineInterface) {
+  const key = repoTop
+  if (crashCtx.has(key)) return
+  crashCtx.set(key, 'loading')
+  const files = (await run($, ['git', 'ls-files']).catch(() => '')).split('\n')
+  const counts = new Map<string, number>()
+  for (const f of files) {
+    const p = /src\/main\/(?:java|kotlin)\/([^/]+)\/([^/]+)\/.+\.(?:java|kt)$/.exec(f)
+    if (p) counts.set(`${p[1]}.${p[2]}`, (counts.get(`${p[1]}.${p[2]}`) ?? 0) + 1)
+  }
+  const pkg = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  const show = (f: string) => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')
+  const fmj = files.find(f => /(^|\/)src\/main\/resources\/fabric\.mod\.json$/.test(f))
+  const fmjText = fmj ? await show(fmj) : ''
+  let modId = ''
+  try { modId = JSON.parse(fmjText).id ?? '' } catch {}
+  const props = files.filter(f => /(^|\/)gradle\.properties$/.test(f))
+  // libs/ is often ignored by git, so it is listed from disk.
+  const libs = await Promise.all(['', ...props.map(p => p.replace(/gradle\.properties$/, ''))].map(d =>
+    $.fs.list(`${repoTop}/${d}libs`).then(es => es.map(x => x.name).join('\n'), () => '')))
+  // The most exact sources first: a mod's first mention wins.
+  const pins = [fmjText, ...await Promise.all(props.map(show)), ...libs, await show('CLAUDE.md')].join('\n')
+  crashCtx.set(key, { pkg, modId, pins })
+  parsed.clear()
+  redraw()
+}
+
+// Logs found in an issue, by id (the attachment's URL, or `block:<issue>:<n>` for a code block).
+const parsed = new Map<string, Crash>()
+const crashLogs = new Map<string, { name: string; text?: string; file?: string; error?: string } | 'loading'>()
+async function loadLog($: EngineInterface, url: string) {
+  if (crashLogs.has(url)) return
+  crashLogs.set(url, 'loading')
+  const name = decodeURIComponent(url.split('/').pop() ?? 'log')
+  try {
+    const file = await fetchLog($, url)
+    const { size } = await $.fs.stat(file)
+    const MB = 1024 * 1024
+    // One read takes 4 MiB at most: a big latest.log is read at its start (mods) and end (the crash).
+    const text = size <= 2 * MB ? await $.fs.read(file) : `${await $.fs.read(file, { length: MB })}\n…\n${await $.fs.read(file, { offset: size - MB, length: MB })}`
+    crashLogs.set(url, { name, text, file })
+  } catch (err) {
+    crashLogs.set(url, { name, error: String((err as Error)?.message ?? err).split('\n')[0] })
+  }
+  redraw()
+}
+async function logToClaude($: EngineInterface, id: string, issue: string) {
+  const log = crashLogs.get(id)
+  if (!log || log === 'loading' || log.text === undefined) return
+  let file = log.file
+  if (!file) {
+    file = `${await tempDir($)}/github-panel-log-issue${issue}-${id.split(':').pop()}.txt`
+    await $.fs.write(file, log.text)
+    crashLogs.set(id, { ...log, file })
+  }
+  await $.prompt.submit({ text: `Read the log at ${file} (${log.name}, from GitHub issue #${issue} of the repository I am working on${repoTop ? `, ${repoTop}` : ''}). Read the repository's CLAUDE.md first. Tell me what crashed or went wrong, whether this repository's code is the cause, whether the player's mod versions differ from the ones the project is tested with, and how to fix it. Change nothing yet.` } as any)
+    .catch((err: unknown) => $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`))
+}
 async function loadPicture($: EngineInterface, url: string) {
   if (pictures.has(url)) return
   pictures.set(url, 'loading')
@@ -875,7 +971,7 @@ export const register: Register = on => {
     if (!isComment) return next(e)
     const v = await read($, view)
     const d = v.stack[v.stack.length - 1]
-    if (!d || d.kind === 'release') return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
+    if (!d || d.kind === 'release' || d.kind === 'log' || d.kind === 'image') return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
     const text = (e.command?.name === 'comment' ? e.command.args ?? '' : (e.text ?? '').replace(/^\/comment\s?/, '')).trim()
     const files: string[] = []
     try {
@@ -1208,6 +1304,55 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Crash-report cards under an issue's conversation: one per attached log or pasted crash.
+    const crashCards = (x: any) => {
+      const ids: string[] = []
+      ;[x.body ?? '', ...x.comments.map((c: any) => c.body ?? '')].forEach((t: string, ti: number) => {
+        for (const m of t.matchAll(LOG_LINK)) { ids.push(m[2]!); void loadLog($, m[2]!) }
+        ;[...t.matchAll(/(`{3,})[^\n]*\n([\s\S]*?)\n\1/g)].forEach((m, bi) => {
+          if (!CRASHY.test(m[2]!)) return
+          const id = `block:${x.number}:${ti}-${bi}`
+          if (!crashLogs.has(id)) crashLogs.set(id, { name: ti ? `Log in reply ${ti}` : 'Log in the issue', text: m[2]! })
+          ids.push(id)
+        })
+      })
+      if (!ids.length) return null
+      void loadCrashCtx($)
+      const ctx = crashCtx.get(repoTop)
+      return ids.map(id => {
+        const log = crashLogs.get(id)
+        if (!log || log === 'loading') return <Text key={`crash:${id}`} size="caption" color={C.subtle} italic>Loading the log…</Text>
+        let p = log.text !== undefined ? parsed.get(id) : undefined
+        if (!p && log.text !== undefined) {
+          p = parseCrash(log.text, ctx && ctx !== 'loading' ? ctx : { pkg: '', modId: '', pins: '' })
+          if (ctx && ctx !== 'loading') parsed.set(id, p)
+        }
+        return (
+          <Box key={`crash:${id}`} flexDirection="column" gap={0} paddingX={1} paddingY={rich ? 1 : 0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
+            <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
+              {icon('file', C.subtle, 14)}
+              <Text size="caption" bold>{log.name}</Text>
+              {p && p.modCount > 0 && <Text size="caption" color={C.subtle}>{`${p.modCount} mods`}</Text>}
+              {log.error && <Text size="caption" color={C.subtle}>{`could not be loaded: ${log.error}`}</Text>}
+              <Box flexGrow={1} />
+              {log.text !== undefined && action(`log:${id}`, 'file', 'Whole log', () => push({ kind: 'log', id }))}
+              {log.text !== undefined && action(`logclaude:${id}`, 'play', 'Give to Claude', () => void logToClaude($, id, String(x.number)))}
+            </Box>
+            {p?.exception && <Text mono size="caption" color={C.closed}>{p.exception}</Text>}
+            {p?.frame && <Text mono size="caption" color={C.text}>{`at ${p.frame}`}</Text>}
+            {p && p.mods.length > 0 && (
+              <Box flexDirection="row" columnGap={2} flexWrap="wrap">
+                {p.mods.map(m => {
+                  const off = m.pin !== undefined && !pinMatches(m.version, m.pin)
+                  return <Text size="caption" color={off ? C.closed : C.subtle}>{`${m.id} ${m.version}${off ? ` ≠ ${m.pin}` : m.pin ? ' ✓' : ''}`}</Text>
+                })}
+              </Box>
+            )}
+            {p?.env.map(([k, val]) => <Text size="caption" color={C.subtle}><Text bold color={C.text}>{k}</Text>{` ${val}`}</Text>)}
+          </Box>
+        )
+      })
+    }
     const fixMark = (n: string) => {
       const fx = fixes.get(`${repoTop}|${n}`)
       return fx ? <Text size="caption" color={FIX_STATE[fx.state][1]}>{FIX_STATE[fx.state][0]}</Text> : null
@@ -1295,7 +1440,7 @@ export const register: Register = on => {
     // A small action: icon + label in one row, the label the button; tinted on hover.
     // Hover = the button: anything drawn outside a Button (an icon, a pill) is not lit by
     // its hover, so a small action's glyph is part of the button's own text.
-    const ACTION_GLYPH: Record<string, string> = { play: '▶', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
+    const ACTION_GLYPH: Record<string, string> = { play: '▶', file: '≡', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
     const action = (key: string, ic: string, label: string, onPress: (e: any) => void, color = C.muted) => (
       <Button key={key} plain onPress={onPress}><Text size="caption" color={color}>{`${ACTION_GLYPH[ic] ?? ''} ${label}`.trim()}</Text></Button>
     )
@@ -1593,6 +1738,18 @@ export const register: Register = on => {
           </Box>
         )
       }
+      if (d.kind === 'log') {
+        const log = crashLogs.get(d.id)
+        return (
+          <Box flexDirection="column" gap={1}>
+            {backBar('← Back')}
+            {/* shortcut: shows the first 80000 characters; the whole file goes to Claude via "Give to Claude" */}
+            {log && log !== 'loading' && log.text !== undefined
+              ? <Code source={cap(log.text)} path={log.name} />
+              : <Text color={C.subtle} italic>The log is not loaded any more. Open the issue again.</Text>}
+          </Box>
+        )
+      }
       if (d.kind === 'issue') {
         const x = await get(`issue|${d.id}`, true, () => issueOf($, d.id))
         void markSeen($, repo, `issue#${d.id}`)
@@ -1616,6 +1773,7 @@ export const register: Register = on => {
             {comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d })}
             {x.comments.map((c: any, i: number) =>
               comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url)))}
+            {crashCards(x)}
             {dock(d)}
           </Box>
         )

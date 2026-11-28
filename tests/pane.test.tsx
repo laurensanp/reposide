@@ -432,3 +432,41 @@ test('Fix in a session hands Claude the issue and shows its state on the row', a
   expect(await seen({ type: 'Text', text: /Claude done/ }), 'done on the row').toBeDefined()
   await ui.unmount()
 })
+
+test('a crash report pasted in an issue shows as a card with Whole log and Give to Claude', async ($, on) => {
+  const asked: string[] = []
+  const written: string[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('fs.list', () => ({ value: [] }) as any)
+  on('fs.write', (_, e) => (written.push((e as any).path), { value: undefined }) as any)
+  const body = 'It crashed:\n```\n---- Minecraft Crash Report ----\njava.lang.NullPointerException: boom\n\tat com.mymod.Thing.run(Thing.java:3)\n```'
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (/^gh issue view 3/.test(cmd)) return ok(JSON.stringify({ ...ISSUE_VIEW, body }))
+    if (cmd === 'git ls-files') return ok('src/main/java/com/mymod/Thing.java\n')
+    if (cmd.startsWith('cmd /d /c echo')) return ok('C:/Temp\n')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  expect(await seen({ type: 'Text', text: /NullPointerException: boom/ }), 'exception').toBeDefined()
+  expect(await seen({ type: 'Text', text: /at com\.mymod\.Thing\.run/ }), 'own frame').toBeDefined()
+  await ui.press({ key: 'logclaude:block:3:0-0' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(written[0]).toContain('github-panel-log-issue3')
+  expect(asked[0]).toContain('C:/Temp/github-panel-log-issue3-0-0.txt')
+  await ui.press({ key: 'log:block:3:0-0' })
+  expect(await seen({ type: 'Code' }), 'whole log').toBeDefined()
+  await ui.unmount()
+})
