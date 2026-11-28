@@ -55,7 +55,7 @@ Paste this into Claude Code:
 - **Crash reports**: logs and crash reports attached to an issue (or pasted in it) show as a card with the exception, the first line in the repo's own code, mod versions that differ from the ones the project uses, and the player's GPU, Java, launcher and shader pack; **Whole log** opens it, **Give to Claude** hands it over.
 - **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the Modrinth project's status and downloads when the README or CLAUDE.md links one.
 - **Before and after**: a changed picture in a commit or a pull request's Files shows the old and the new one side by side.
-- **Made with Claude**: commits Claude co-authored are marked; Push, Commit and Fix add the session's id to the commit, so the commit view can name that session and **Ask that session**. **Ask Claude about this commit** hands the commit to Claude.
+- **Made with Claude**: commits Claude co-authored are marked. **Ask Claude about this commit** hands the commit to Claude.
 - The tabs always stay on one row: in a narrow panel the counts go first, then the names of the tabs that aren't open.
 
 ## What runs in the background

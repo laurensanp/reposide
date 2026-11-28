@@ -446,19 +446,14 @@ const PASTE_WATCH_PS = [
   '  Start-Sleep -Milliseconds 25',
   '}',
 ].join('\n')
-// This session's id. Push, Commit and Fix ask for it as a commit trailer, so a commit can
-// later be traced back to the session that made it.
-let sessionId = ''
-const TRAILER = () => (sessionId ? ` End every commit message with the line \`Claude-Session: ${sessionId}\` (after any Co-Authored-By line).` : '')
 const CLAUDE_CO = /^co-authored-by:\s*claude\b/im
-const SESSION_OF = (message: string) => /^claude-session:\s*([\w-]+)\s*$/im.exec(message)?.[1]
 // What /push (and the Push button) asks Claude to do: the way this user ships every
 // project (commits, version, push, release, notes), read from their repositories.
 const PUSH_STEPS = (dir: string) => `Push all current progress of the repository I am working on${dir ? ` (${dir})` : ''} to GitHub, the way I always do it:
 
 1. Read the repository's CLAUDE.md (and README) first: its "Release"/"Releases" section is the recipe and wins over these steps.
 2. \`git status\` and \`git log origin/<branch>..HEAD\`: see everything not yet pushed, in this repository and in nested ones you changed in this session.
-3. Commit what is left, in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it"). Never commit secrets (.env, tokens, credentials) or build output that is ignored.${TRAILER()}
+3. Commit what is left, in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it"). Never commit secrets (.env, tokens, credentials) or build output that is ignored.
 4. Version: if the changes need one, bump it where the project keeps it (build.gradle, gradle.properties, package.json, plugin.json...) following semver from the current version (patch: fixes, minor: features, major: breaking; docs/CI only: none). Commit the bump alone as "<Name> <version>" (like "SIRIS 1.3.0"). Say the chosen version and why in one line.
 5. Push the branch. If it is not main, tell me and ask whether to merge it into main first.
 6. Release, if the project makes releases (tags, GitHub releases, a release workflow, or a Releases list in CLAUDE.md): build, then \`gh release create v<version> <only this project's own files> --title "<Name> <version>" --latest --notes-file <notes>\` with the title as the earlier releases have it, notes saying what changed for users; never attach other projects' files. Where a workflow releases on push to main, the bump is the release: check it ran. Then Modrinth, if the project is there, as its CLAUDE.md says: changelog for players, nothing about building.
@@ -468,7 +463,7 @@ const COMMIT_STEPS = (dir: string) => `Commit the uncommitted changes of the rep
 
 1. Read the repository's CLAUDE.md (and README) first; its rules win over these steps.
 2. \`git status\` and \`git diff\`: see every change, untracked files included.
-3. Commit in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it").${TRAILER()}
+3. Commit in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it").
 4. Commit everything else without asking, test files and small leftovers included. Only leave out secrets (.env, tokens, credentials) and build output, and say which files you left out.
 5. No version bump and no push: that is what Push does. Tell me in a few lines what you committed.`
 // What "Fix in a session" on an issue asks Claude: the issue whole, with the local copies
@@ -477,7 +472,7 @@ const ISSUE_STEPS = (dir: string, x: any, files: string[]) => `Fix GitHub issue 
 
 1. Read the repository's CLAUDE.md (and README) first; its rules win over these steps.
 2. Read the issue below${files.length ? ' and its attached files' : ''}, find the cause in the code, fix it, and check the fix the way the project checks its changes.
-3. Commit the fix in small commits by topic. The commit that fixes it says \`Fixes #${x.number}\` in its message, so GitHub links it to the issue.${TRAILER()} No version bump and no push: that is what Push does.
+3. Commit the fix in small commits by topic. The commit that fixes it says \`Fixes #${x.number}\` in its message, so GitHub links it to the issue. No version bump and no push: that is what Push does.
 4. If the issue lacks something you need, or a step needs me, stop and tell me. Post nothing on GitHub.
 5. Tell me in a few lines what the cause was and what you changed.
 ${files.length ? `\nAttached files (local copies):\n${files.map(f => `- ${f}`).join('\n')}\n` : ''}
@@ -1005,7 +1000,6 @@ export const register: Register = on => {
   })
 
   on('session.start', async ($, e, next) => {
-    void $.session.id().then(id => { sessionId = id }, () => {})
     await $.command.register({ name: 'github', description: 'Show this repo (code, commits, PRs, issues, releases) in a side panel' })
     await $.command.register({ name: 'reposide', description: 'Same as /github: show this repo in a side panel' })
     await $.command.register({ name: 'push', description: 'Commit, version, push and release everything in the repository being worked on, the usual way' })
@@ -1964,7 +1958,6 @@ export const register: Register = on => {
         const x = await get(`commit|${d.id}`, false, () => commitOf($, d.id))
         const [headline = '', ...rest] = x.message.split('\n')
         const files = splitDiff(x.diff)
-        const made = SESSION_OF(x.message)
         const ask = `Explain commit ${x.sha} of the repository I am working on${repoTop ? ` (${repoTop})` : ''}: "${headline}" by ${x.who}, ${x.when}. Files: ${files.map(f => `${f[0]} +${f[2]} -${f[3]}`).join(', ')}. Read it with \`git show ${x.sha}\`, tell me what it changes and why, and anything that looks wrong. Change nothing.`
         return (
           <Box flexDirection="column" gap={1}>
@@ -1979,14 +1972,7 @@ export const register: Register = on => {
               {action(`askcommit:${x.sha}`, 'play', 'Ask Claude about this commit', () => void $.prompt.submit({ text: ask } as any)
                 .catch((err: unknown) => $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`)))}
             </Box>
-            {(CLAUDE_CO.test(x.message) || made) && (
-              <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
-                <Text size="caption" color={ORANGE}>✳ Made with Claude</Text>
-                {made && <Text size="caption" color={C.subtle}>{made === sessionId ? 'in this session' : <Text>in session <Text mono>{made.slice(0, 8)}</Text></Text>}</Text>}
-                {made && made !== sessionId && action(`asksession:${x.sha}`, 'play', 'Ask that session', () => void $.session.send({ to: { sessionId: made }, text: ask } as any)
-                  .then((r: any) => $.ui.toast(r?.isDelivered === false ? 'Not delivered: that session is not running' : 'Sent to the session that made it'), (err: unknown) => $.ui.toast(`Not sent: ${String(err).slice(0, 120)}`)))}
-              </Box>
-            )}
+            {CLAUDE_CO.test(x.message) && <Text size="caption" color={ORANGE}>✳ Made with Claude</Text>}
             <Text size="caption" color={C.subtle}>
               {files.length} {files.length === 1 ? 'file' : 'files'} changed <Text color={C.open}>+{files.reduce((a, f) => a + f[2], 0)}</Text> <Text color={C.closed}>−{files.reduce((a, f) => a + f[3], 0)}</Text>
             </Text>

@@ -503,11 +503,9 @@ test('a changed picture in a commit shows before and after', async ($, on) => {
   await ui.unmount()
 })
 
-test('a commit made with Claude is marked, links to its session and can be asked about', async ($, on) => {
+test('a commit made with Claude is marked and can be asked about', async ($, on) => {
   const asked: string[] = []
-  const sentTo: any[] = []
   on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
-  on('session.send', (_, e) => (sentTo.push(e), { isDelivered: true }) as any)
   on('store.get', () => ({ value: undefined }))
   on('store.set', () => ({ value: undefined }))
   on('clock.after', () => ({ value: undefined }))
@@ -517,7 +515,7 @@ test('a commit made with Claude is marked, links to its session and can be asked
     const cmd = (e as any).argv.join(' ')
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (cmd.startsWith('git log -50')) return ok(['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', 'Claude <noreply@anthropic.com>', 'Faster LODs'].join('\t') + '\n')
-    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00Faster LODs\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: 5f2c9a10-other')
+    if (cmd.startsWith('git show -s')) return ok('abc1234ff\x00me\x002026-11-17T00:00:00Z\x00Faster LODs\n\nCo-Authored-By: Claude <noreply@anthropic.com>')
     if (cmd.startsWith('git show --format= --patch')) return ok('diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-a\n+b\n')
     const hit = OUT.find(([re]) => re.test(cmd))
     return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -535,8 +533,6 @@ test('a commit made with Claude is marked, links to its session and can be asked
   for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
   expect(asked[0]).toContain('abc1234ff')
   expect(asked[0]).toContain('a.ts +1 -1')
-  await ui.press({ key: 'asksession:abc1234ff' })
-  for (let i = 0; i < 100 && !sentTo.length; i++) await new Promise(r => setTimeout(r, 10))
-  expect(JSON.stringify(sentTo[0]?.to)).toContain('5f2c9a10-other')
+  expect(await ui.find({ key: 'asksession:abc1234ff' }), 'no session link').toBeFalsy()
   await ui.unmount()
 })
