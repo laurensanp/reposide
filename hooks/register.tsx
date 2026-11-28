@@ -417,6 +417,23 @@ const COMMIT_STEPS = (dir: string) => `Commit the uncommitted changes of the rep
 3. Commit in small commits by topic. Message: one plain sentence saying what changed for users, no prefix, no trailing period (like "Frame Generation up to 6x where the driver offers it").
 4. Commit everything else without asking, test files and small leftovers included. Only leave out secrets (.env, tokens, credentials) and build output, and say which files you left out.
 5. No version bump and no push: that is what Push does. Tell me in a few lines what you committed.`
+// What "Fix in a session" on an issue asks Claude: the issue whole, with the local copies
+// of its pictures and logs, and a commit that links back to it.
+const ISSUE_STEPS = (dir: string, x: any, files: string[]) => `Fix GitHub issue #${x.number} of the repository I am working on${dir ? ` (${dir})` : ''}: "${x.title}".
+
+1. Read the repository's CLAUDE.md (and README) first; its rules win over these steps.
+2. Read the issue below${files.length ? ' and its attached files' : ''}, find the cause in the code, fix it, and check the fix the way the project checks its changes.
+3. Commit the fix in small commits by topic. The commit that fixes it says \`Fixes #${x.number}\` in its message, so GitHub links it to the issue. No version bump and no push: that is what Push does.
+4. If the issue lacks something you need, or a step needs me, stop and tell me. Post nothing on GitHub.
+5. Tell me in a few lines what the cause was and what you changed.
+${files.length ? `\nAttached files (local copies):\n${files.map(f => `- ${f}`).join('\n')}\n` : ''}
+The issue and its comments:
+
+${cap([`**${x.author?.login ?? '?'}** opened it:\n${x.body || '(no text)'}`, ...x.comments.map((c: any) => `**${c.author?.login ?? '?'}** commented:\n${c.body}`)].join('\n\n---\n\n'), 40000)}`
+// Issues handed to Claude, by repository and number: waiting for the session, running, done.
+// Module memory: a reload of the mod forgets them.
+const fixes = new Map<string, { state: 'waiting' | 'running' | 'done' | 'stopped'; turn?: string }>()
+const FIX_STATE = { waiting: ['◌ Claude queued', GREY], running: ['● Claude working', ORANGE], done: ['✓ Claude done', '#3fb950'], stopped: ['■ Claude stopped', GREY] } as const
 let bandShown = false // the GitHub button above Claude's message box
 let unreadTotal = 0 // unread issues and PRs, for that button
 let watcher: { stop: () => void } | null = null
@@ -526,6 +543,19 @@ async function tempDir($: EngineInterface) {
   if (!tmpDir) tmpDir = (await run($, ['cmd', '/d', '/c', 'echo %TEMP%'])).trim().split('\\').join('/')
   return tmpDir
 }
+// Text files attached on GitHub (logs, crash reports), saved to %TEMP% with the gh login like pictures.
+const LOG_LINK = /\[([^\]]*)\]\((https:\/\/github\.com\/(?:user-attachments\/files|[\w.-]+\/[\w.-]+\/files)\/[^)\s]+?\.(?:txt|log))\)/gi
+const logs = new Map<string, string>()
+async function fetchLog($: EngineInterface, url: string): Promise<string> {
+  const hit = logs.get(url)
+  if (hit) return hit
+  await tempDir($)
+  const token = (await run($, ['gh', 'auth', 'token'])).trim()
+  const file = `${tmpDir}/github-panel-log-${url.split('/').slice(-2).join('-').replace(/[^\w.-]/g, '').slice(-80)}`
+  await run($, ['curl', '-sfL', '--max-filesize', String(20 * 1024 * 1024), '-H', '@-', '-o', file, url], `Authorization: token ${token}\n`)
+  logs.set(url, file)
+  return file
+}
 async function loadPicture($: EngineInterface, url: string) {
   if (pictures.has(url)) return
   pictures.set(url, 'loading')
@@ -549,6 +579,25 @@ async function loadPicture($: EngineInterface, url: string) {
     pictures.set(url, null) // too big, a video, or not reachable: shown as a link card
   }
   redraw()
+}
+
+// "Fix in a session": the plugin API cannot start a new session, so the issue goes to this
+// one as a prompt (like Push); turn.start/turn.complete below follow its state.
+async function fixIssue($: EngineInterface, x: any) {
+  const key = `${repoTop}|${x.number}`
+  fixes.set(key, { state: 'waiting' })
+  redraw()
+  const texts = [x.body ?? '', ...x.comments.map((c: any) => c.body ?? '')].join('\n')
+  const files: string[] = []
+  for (const m of texts.matchAll(ATTACHED)) {
+    const url = (m[2] ?? m[3])!
+    await loadPicture($, url)
+    const pic = pictures.get(url)
+    files.push(pic && pic !== 'loading' ? pic.file : url)
+  }
+  for (const m of texts.matchAll(LOG_LINK)) files.push(await fetchLog($, m[2]!).catch(() => m[2]!))
+  await $.prompt.submit({ text: ISSUE_STEPS(repoTop, x, files) } as any)
+    .catch((err: unknown) => { fixes.delete(key); redraw(); $.ui.toast(`Did not start: ${String(err).slice(0, 120)}`) })
 }
 
 // The viewer's GitHub login: their comments sit on the right, as in a chat.
@@ -874,6 +923,19 @@ export const register: Register = on => {
     else if (/\b(git|gh)\b/.test(cmd)) void poll($, true)
     return ran
   })
+  // An issue handed to Claude: its turn starting and ending shows on the issue's row.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    const n = /Fix GitHub issue #(\d+) of the repository/.exec(e.text)?.[1]
+    const fx = n && fixes.get(`${repoTop}|${n}`)
+    if (fx) { fixes.set(`${repoTop}|${n}`, { state: 'running', turn: e.turnId }); redraw() }
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined)
+      for (const [k, fx] of fixes) if (fx.turn === e.turnId) { fixes.set(k, { state: e.isAborted ? 'stopped' : 'done' }); redraw() }
+    return next(e)
+  })
   // Editing a file in another repository moves the panel there too.
   for (const tool of ['Edit', 'Write', 'NotebookEdit'] as const) {
     on('tool.call', { tool }, async ($, e, next) => {
@@ -1146,6 +1208,10 @@ export const register: Register = on => {
       </Box>
     )
 
+    const fixMark = (n: string) => {
+      const fx = fixes.get(`${repoTop}|${n}`)
+      return fx ? <Text size="caption" color={FIX_STATE[fx.state][1]}>{FIX_STATE[fx.state][0]}</Text> : null
+    }
     // --- list rows, GitHub's issue list ---
     const row = (r: Row) => {
       const isNew = !!r.seenKey && unread.has(r.seenKey)
@@ -1165,6 +1231,7 @@ export const register: Register = on => {
             <Box flexDirection="row" columnGap={1} flexWrap="wrap">
               {r.id && <Text mono size="caption" color={C.subtle}>{r.id}</Text>}
               <Text color={C.subtle} size="caption">{r.meta}</Text>
+              {r.open.kind === 'issue' && fixMark(r.open.id)}
               {r.plus !== undefined && <Text size="caption" color={C.open}>+{r.plus}</Text>}
               {r.minus !== undefined && <Text size="caption" color={C.closed}>−{r.minus}</Text>}
             </Box>
@@ -1228,7 +1295,7 @@ export const register: Register = on => {
     // A small action: icon + label in one row, the label the button; tinted on hover.
     // Hover = the button: anything drawn outside a Button (an icon, a pill) is not lit by
     // its hover, so a small action's glyph is part of the button's own text.
-    const ACTION_GLYPH: Record<string, string> = { pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
+    const ACTION_GLYPH: Record<string, string> = { play: '▶', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
     const action = (key: string, ic: string, label: string, onPress: (e: any) => void, color = C.muted) => (
       <Button key={key} plain onPress={onPress}><Text size="caption" color={color}>{`${ACTION_GLYPH[ic] ?? ''} ${label}`.trim()}</Text></Button>
     )
@@ -1538,6 +1605,8 @@ export const register: Register = on => {
               {stateMark(st)}
               <Text size="caption" color={C.subtle}><Text bold color={C.text}>{x.author?.login}</Text> opened this {ago(x.createdAt)}{x.comments.length ? `, ${x.comments.length} ${x.comments.length === 1 ? 'reply' : 'replies'}` : ''}</Text>
               {stateAction(d, x.state === 'OPEN' ? 'open' : 'closed')}
+              {fixMark(d.id)}
+              {x.state === 'OPEN' && action(`fix:${d.id}`, 'play', 'Fix in a session', () => void fixIssue($, x))}
             </Box>
             {(x.labels?.length ?? 0) > 0 && (
               <Box flexDirection="row" gap={1} flexWrap="wrap">

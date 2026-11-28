@@ -394,3 +394,41 @@ test('the panel keeps itself fresh in a session that did not start in a reposito
   expect(timers, 'the drawn panel starts its refresh').toBe(1)
   await ui.unmount()
 })
+
+test('Fix in a session hands Claude the issue and shows its state on the row', async ($, on) => {
+  const asked: string[] = []
+  on('prompt.submit', (_, e) => (asked.push((e as any).text), { text: (e as any).text }) as any)
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('turn.start', (_, e) => ({ turnId: (e as any).turnId }) as any)
+  on('turn.complete', () => ({ text: '' }) as any)
+  const body = 'Crashes on join\n[latest.log](https://github.com/user-attachments/files/123/latest.log)'
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    if (/^gh issue view 3/.test(cmd)) return { value: { exitCode: 0, stdout: JSON.stringify({ ...ISSUE_VIEW, body }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'fix:3' }); await ui.press({ key: 'fix:3' })
+  for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
+  expect(asked[0]).toContain('Fix GitHub issue #3')
+  expect(asked[0]).toContain('Fixes #3')
+  expect(asked[0]).toContain('Fixed in 0.5.0') // the comment
+  expect(asked[0]).toContain('latest.log') // the attached log, as a local copy or its link
+  expect(await seen({ type: 'Text', text: /Claude queued/ }), 'queued').toBeDefined()
+  await ($ as any).turn.start({ text: asked[0], turnId: 't1' })
+  expect(await seen({ type: 'Text', text: /Claude working/ }), 'running').toBeDefined()
+  await ($ as any).turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await ui.press({ key: 'back' })
+  expect(await seen({ type: 'Text', text: /Claude done/ }), 'done on the row').toBeDefined()
+  await ui.unmount()
+})
