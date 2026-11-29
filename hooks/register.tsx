@@ -175,20 +175,34 @@ export function nextVersion(tag: string, messages: string[]): { version: string;
 const sinceOf = async ($: EngineInterface, tag: string) =>
   (await run($, ['git', 'log', '--format=%B%x00', `${tag}..HEAD`])).split('\0').map(s => s.trim()).filter(Boolean)
 
-// The repo's Modrinth project: a modrinth.com link (or "Modrinth slug `x`") in README,
-// CLAUDE.md or fabric.mod.json. Read once per repository; the public API (no token)
-// is asked at most every 30 minutes.
+// The repo's own Modrinth project, never just the first one linked (a README often links
+// its dependencies first): a Modrinth link or "modrinth" field in the mod's metadata
+// (fabric.mod.json, quilt.mod.json, mods.toml), else a modrinth.com link (or "Modrinth slug
+// `x`") in README/CLAUDE.md whose slug is the mod id or the repo name. Read once per
+// repository; the public API (no token) is asked at most every 30 minutes.
+const MR_LINK = /modrinth\.com\/(?:mod|plugin|resourcepack|shader|datapack|modpack|project)\/([\w-]+)/gi
+export function pickModrinthSlug(docs: string, meta: string, names: string[]): string | null {
+  const own = /"modrinth"\s*:\s*"(?:[^"]*\/)?([\w-]+)"/i.exec(meta)?.[1] ?? [...meta.matchAll(MR_LINK)][0]?.[1]
+  if (own) return own
+  const norm = (s: string) => s.toLowerCase().replace(/[-_\s]/g, '')
+  const want = new Set(names.filter(Boolean).map(norm))
+  const found = [...[...docs.matchAll(MR_LINK)].map(m => m[1]), ...[...docs.matchAll(/Modrinth[^\n]*?slug `([\w-]+)`/gi)].map(m => m[1])]
+  return found.find(s => want.has(norm(s))) ?? null
+}
+type Mr = { status: string; downloads: number; followers: number } | { missing: true }
 const modrinthSlug = new Map<string, string | null | 'loading'>()
-const modrinth = new Map<string, { at: number; value: { status: string; downloads: number; followers: number } | null }>()
+const modrinth = new Map<string, { at: number; value: Mr | null }>()
 async function loadModrinth($: EngineInterface) {
   const key = repoTop
   if (!modrinthSlug.has(key)) {
     modrinthSlug.set(key, 'loading')
-    const fmj = (await run($, ['git', 'ls-files', '*fabric.mod.json']).catch(() => '')).split('\n')[0] ?? ''
-    const texts = await Promise.all(['README.md', 'CLAUDE.md', ...(fmj ? [fmj] : [])].map(f => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')))
-    const all = texts.join('\n')
-    const slug = /modrinth\.com\/(?:mod|plugin|resourcepack|shader|datapack|modpack|project)\/([\w-]+)/i.exec(all)?.[1] ?? /Modrinth[^\n]*?slug `([\w-]+)`/i.exec(all)?.[1] ?? null
-    modrinthSlug.set(key, slug)
+    const show = (f: string) => run($, ['git', 'show', `HEAD:${f}`]).catch(() => '')
+    const metaFiles = (await run($, ['git', 'ls-files', '*fabric.mod.json', '*quilt.mod.json', '*mods.toml']).catch(() => '')).split('\n').filter(Boolean)
+    const [docs, meta] = await Promise.all([Promise.all(['README.md', 'CLAUDE.md'].map(show)), Promise.all(metaFiles.map(show))]).then(([d, m]) => [d.join('\n'), m.join('\n')])
+    const ids = [...meta.matchAll(/"id"\s*:\s*"([\w-]+)"|modId\s*=\s*"([\w-]+)"/g)].map(m => m[1] ?? m[2])
+    const origin = (await run($, ['git', 'remote', 'get-url', 'origin']).catch(() => '')).trim()
+    const base = (p: string) => p.replace(/\.git$/, '').split(/[\\/:]/).pop() ?? ''
+    modrinthSlug.set(key, pickModrinthSlug(docs, meta, [...ids, base(repoTop), base(origin)]))
     redraw()
   }
   const slug = modrinthSlug.get(key)
@@ -197,8 +211,14 @@ async function loadModrinth($: EngineInterface) {
   if (hit && Date.now() - hit.at < 30 * 60000) return
   modrinth.set(slug, { at: Date.now(), value: hit?.value ?? null })
   try {
-    const p = JSON.parse(await run($, ['curl', '-sf', '--max-time', '15', '-A', 'reposide', `https://api.modrinth.com/v2/project/${slug}`]))
-    modrinth.set(slug, { at: Date.now(), value: { status: p.status, downloads: p.downloads, followers: p.followers } })
+    const out = await run($, ['curl', '-s', '--max-time', '15', '-A', 'reposide', '-w', '\n%{http_code}', `https://api.modrinth.com/v2/project/${slug}`])
+    const code = out.slice(out.lastIndexOf('\n') + 1).trim()
+    // 404 without a token: the project exists only in review or as a draft
+    if (code === '404') modrinth.set(slug, { at: Date.now(), value: { missing: true } })
+    else if (code === '200') {
+      const p = JSON.parse(out.slice(0, out.lastIndexOf('\n')))
+      modrinth.set(slug, { at: Date.now(), value: { status: p.status, downloads: p.downloads, followers: p.followers } })
+    } else return
     redraw()
   } catch {}
 }
@@ -1314,7 +1334,8 @@ export const register: Register = on => {
         {latest && <Text size="caption" color={C.subtle}>◇ <Text bold color={C.text}>{latest.key}</Text></Text>}
         {since && <Text size="caption" color={C.subtle}>{`${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}</Text>}
         {next && <Text size="caption" color={C.subtle}>next <Text bold color={ORANGE}>{next.version}</Text>{` (${next.level})`}</Text>}
-        {mr && <Text size="caption" color={C.subtle}>Modrinth <Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text>, <Text bold color={C.text}>{count(mr.downloads)}</Text> downloads</Text>}
+        {mr && 'missing' in mr && <Text size="caption" color={C.subtle}>Modrinth <Text color="#d29922">not public yet</Text></Text>}
+        {mr && 'status' in mr && <Text size="caption" color={C.subtle}>Modrinth <Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text>, <Text bold color={C.text}>{count(mr.downloads)}</Text> downloads</Text>}
       </Box>
     )
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { nextVersion } from '../hooks/register'
+import { nextVersion, pickModrinthSlug } from '../hooks/register'
 
 test('the next version follows the commit messages (a heuristic)', async () => {
   expect(nextVersion('v0.5.1', ['Works with Sodium 0.9.3'])).toEqual({ version: 'v0.5.2', level: 'patch' })
@@ -21,8 +21,10 @@ test('the header shows the last release, commits since, the next version and Mod
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (cmd.startsWith('gh release list')) return ok(JSON.stringify([{ tagName: 'v1.0.0', name: 'X 1.0.0', publishedAt: '2026-11-28T00:00:00Z', isLatest: true }]))
     if (cmd.startsWith('git log --format=%B')) return ok('Add a radar\x00Fix a typo in the panel\x00')
-    if (cmd === 'git show HEAD:README.md') return ok('Get it on [Modrinth](https://modrinth.com/mod/weiter).')
-    if (cmd.startsWith('curl -sf --max-time 15 -A reposide https://api.modrinth.com/v2/project/weiter')) return ok(JSON.stringify({ status: 'approved', downloads: 1234, followers: 5 }))
+    if (cmd === 'git show HEAD:README.md') return ok('Needs [Voxy](https://modrinth.com/mod/voxy). Get it on [Modrinth](https://modrinth.com/mod/weiter).')
+    if (cmd.startsWith('git ls-files')) return ok('mod/src/main/resources/fabric.mod.json\n')
+    if (cmd === 'git show HEAD:mod/src/main/resources/fabric.mod.json') return ok('{ "id": "weiter", "depends": { "voxy": "*" } }')
+    if (cmd.startsWith('curl') && cmd.endsWith('https://api.modrinth.com/v2/project/weiter')) return ok(JSON.stringify({ status: 'approved', downloads: 1234, followers: 5 }) + '\n200')
     return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   const ui = await $.ui.mount({ plugin: 'reposide', component: 'Pane', requestId: 'reposide', surface: 'desktop',
@@ -35,5 +37,36 @@ test('the header shows the last release, commits since, the next version and Mod
   expect(await seen({ type: 'Text', text: /v1\.1\.0/ }), 'next version').toBeDefined()
   expect(await seen({ type: 'Text', text: /1\.2k/ }), 'Modrinth downloads').toBeDefined()
   expect(calls.filter(c => c.includes('api.modrinth.com')).length, 'Modrinth asked once').toBe(1)
+  expect(calls.some(c => c.includes('project/voxy')), 'not the first linked project').toBe(false)
+  await ui.unmount()
+})
+
+test("the Modrinth project is the repo's own, or none", async () => {
+  const readme = 'Needs [Voxy](https://modrinth.com/mod/voxy) and [Sodium](https://modrinth.com/mod/sodium). Mine: https://modrinth.com/mod/Weiter'
+  expect(pickModrinthSlug(readme, '', ['weiter']), 'own link second, by mod id').toBe('Weiter')
+  expect(pickModrinthSlug('https://modrinth.com/mod/voxy https://modrinth.com/mod/my_mod', '', ['', 'my-mod']), 'by repo name, -/_ alike').toBe('my_mod')
+  expect(pickModrinthSlug('Modrinth: `weiter` (id IHYZKsvL), slug `weiter`', '', ['weiter'])).toBe('weiter')
+  expect(pickModrinthSlug(readme, '{ "contact": { "modrinth": "https://modrinth.com/mod/far-view" } }', ['weiter']), 'metadata wins').toBe('far-view')
+  expect(pickModrinthSlug(readme, '', ['other', 'viris']), 'no match, no Modrinth').toBe(null)
+})
+
+test('a Modrinth project still in review shows as not public yet', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd === 'git remote get-url origin') return ok('https://github.com/laurensanp/fresh-mod.git\n')
+    if (cmd === 'git show HEAD:README.md') return ok('Needs [Voxy](https://modrinth.com/mod/voxy), soon on [Modrinth](https://modrinth.com/mod/fresh-mod).')
+    if (cmd.startsWith('curl') && cmd.endsWith('project/fresh-mod')) return ok('\n404')
+    if (cmd.startsWith('curl')) return ok(JSON.stringify({ status: 'approved', downloads: 8100000, followers: 5 }) + '\n200')
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ plugin: 'reposide', component: 'Pane', requestId: 'reposide', surface: 'desktop',
+    props: { title: 'GitHub', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  let hit
+  for (let i = 0; i < 100 && !hit; i++) { hit = await ui.find({ type: 'Text', text: /not public yet/ }); if (!hit) await new Promise(r => setTimeout(r, 10)) }
+  expect(hit, 'not public yet').toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /8\.1M/ }), 'no other project\'s downloads').toBeUndefined()
   await ui.unmount()
 })

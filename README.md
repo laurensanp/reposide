@@ -53,7 +53,7 @@ Paste this into Claude Code:
 - **Commit** (the orange "● 1 uncommitted" in the panel's header, "Commit now" on hover): Claude commits the changes in small commits by topic, without a version bump or push. Everything is committed except secrets and build output.
 - **Fix in a session** (on an open issue): Claude gets the issue, its comments, pictures and attached logs, fixes it and commits with `Fixes #n`; the issue's row shows whether Claude is queued, working or done.
 - **Crash reports**: logs and crash reports attached to an issue (or pasted in it) show as a card with the exception, the first line in the repo's own code, mod versions that differ from the ones the project uses, and the player's GPU, Java, launcher and shader pack; **Whole log** opens it, **Give to Claude** hands it over.
-- **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the Modrinth project's status and downloads when the README or CLAUDE.md links one.
+- **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the status and downloads of the repo's own Modrinth project (its link in the mod metadata, or the README or CLAUDE.md link whose slug is the mod id or repo name; "not public yet" while it is in review).
 - **Before and after**: a changed picture in a commit or a pull request's Files shows the old and the new one side by side.
 - **Made with Claude**: commits Claude co-authored are marked. **Ask Claude about this commit** hands the commit to Claude.
 - The tabs always stay on one row: in a narrow panel the counts go first, then the names of the tabs that aren't open.
