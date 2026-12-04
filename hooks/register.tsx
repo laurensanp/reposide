@@ -267,6 +267,20 @@ async function loadModrinth($: EngineInterface) {
   } catch {}
 }
 
+// Who starred the repository and who forked it: a person, a line, a link to GitHub.
+type Person = { who: string; title: string; meta: string; when?: string; url: string }
+// shortcut: the first 100 stargazers and the 100 newest forks; page on when a repository has more.
+async function starsOf($: EngineInterface): Promise<Person[]> {
+  const list = await json($, ['gh', 'api', '-H', 'Accept: application/vnd.github.star+json', 'repos/{owner}/{repo}/stargazers?per_page=100'])
+  return list.map((s: any) => ({ who: s.user?.login ?? '?', title: s.user?.login ?? '?', meta: '', when: s.starred_at, url: s.user?.html_url ?? '' })).reverse()
+}
+async function forksOf($: EngineInterface): Promise<Person[]> {
+  const list = await json($, ['gh', 'api', 'repos/{owner}/{repo}/forks?per_page=100&sort=newest'])
+  return list.map((f: any) => ({
+    who: f.owner?.login ?? '?', title: f.full_name ?? '?', url: f.html_url ?? '',
+    meta: f.stargazers_count ? `★ ${f.stargazers_count}` : '', when: f.created_at,
+  }))
+}
 async function releasesOf($: EngineInterface): Promise<Row[]> {
   const list = await json($, ['gh', 'release', 'list', '-L', '30', '--json', 'tagName,name,publishedAt,isLatest,isDraft,isPrerelease'])
   return list.map((r: any) => ({
@@ -1096,7 +1110,7 @@ async function follow($: EngineInterface, dir: string) {
 
 // --- kept answers: what the panel showed last time, per repository, in $.store ---
 // A reopened panel draws them at once and fetches fresh ones behind them.
-const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\||events\|)/
+const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\||events\||stars\||forks\|)/
 const KEEP_MAX = 200_000 // one answer's JSON; a bigger one (a huge diff) is only fetched
 let kept: Record<string, unknown> = {} // this repository's
 let keptShared: Record<string, unknown> = {} // the repository lists, the same in every repository
@@ -1293,7 +1307,7 @@ export const register: Register = on => {
     if (!isComment) return next(e)
     const v = await read($, view)
     const d = v.stack[v.stack.length - 1]
-    if (!d || d.kind === 'release' || d.kind === 'log' || d.kind === 'image') return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
+    if (!d || !['issue', 'pr', 'commit'].includes(d.kind)) return { drop: 'Open an issue, a pull request or a commit in the GitHub panel first, then /comment posts to it.' }
     const text = (e.command?.name === 'comment' ? e.command.args ?? '' : (e.text ?? '').replace(/^\/comment\s?/, '')).trim()
     const files: string[] = []
     try {
@@ -1407,7 +1421,7 @@ export const register: Register = on => {
     const toEnd = () => { $.clock.after(450, () => void $.ui.scroll({ in: PANE, to: 'end' } as any).catch(() => {})) }
     const push = (d: Detail) => {
       go(old => ({ ...old, stack: [...old.stack, d], sub: 'conversation' }))
-      if (d.kind !== 'image') toEnd()
+      if (['issue', 'pr', 'commit', 'release', 'log'].includes(d.kind)) toEnd()
     }
     const back = () => go(old => ({ ...old, stack: old.stack.slice(0, -1), sub: 'conversation' }))
     navBack = () => void update($, view, old => { const p = past.pop(); if (!p) return old; future.push(old); return p })
@@ -1564,18 +1578,35 @@ export const register: Register = on => {
     const slug = modrinthSlug.get(repoTop)
     const mr = slug && slug !== 'loading' ? modrinth.get(slug)?.value : null
     const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n))
+    // The whole row is the button: invisible Buttons laid over it, last in the row so they
+    // are painted over everything there. A Button is one line of text tall and presses only
+    // on its label, so three stand stacked, each a label of figure spaces (a desktop trims
+    // ordinary ones) far wider than any row, with a see-through hover. A hotkey draws "4:"
+    // ahead of the first label: shifted left, the clip hides it instead of it covering the icon.
+    const cover = (key: string, onPress: () => void, hotkey?: string) => (
+      <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
+        <Box position="absolute" top={0} left={hotkey ? -4 : 0} width={300} flexDirection="column" gap={0}>
+          {[0, 1, 2].map(i => (
+            <Button key={i ? `${key}:${i}` : key} plain label={' '.repeat(200)} hover={{ backgroundColor: C.clear, color: C.clear, inverse: false }}
+              {...(hotkey && !i ? { hotkey } : {})} onPress={onPress} />
+          ))}
+        </Box>
+      </Box>
+    )
     // --- the repository's figures: one quiet line of facts under the description, as
     // GitHub's own header has them, no cards. Each an icon, a value and its word.
-    const fact = (key: string, ic: string, value: string, rest?: any) => (
-      <Box key={`fact:${key}`} flexDirection="row" gap="xs" alignItems="center">
+    const fact = (key: string, ic: string, value: string, rest?: any, onPress?: () => void) => (
+      <Box key={`fact:${key}`} position="relative" flexDirection="row" gap="xs" alignItems="center"
+        hover={onPress && rich ? { backgroundColor: C.hover } : undefined}>
         {icon(ic, C.subtle, 14)}
         <Text size="caption" color={C.subtle}><Text bold color={C.text}>{value}</Text>{rest}</Text>
+        {onPress && cover(`fact:${key}`, onPress)}
       </Box>
     )
     const stats = (repo || latest || mr) && (
       <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" alignItems="center">
-        {repo && fact('stars', 'star', String(repo.stars), repo.stars === 1 ? ' star' : ' stars')}
-        {repo && fact('forks', 'fork', String(repo.forks), repo.forks === 1 ? ' fork' : ' forks')}
+        {repo && fact('stars', 'star', String(repo.stars), repo.stars === 1 ? ' star' : ' stars', () => push({ kind: 'stars', id: '' }))}
+        {repo && fact('forks', 'fork', String(repo.forks), repo.forks === 1 ? ' fork' : ' forks', () => push({ kind: 'forks', id: '' }))}
         {latest && fact('release', 'tag', latest.key,
           since ? <Text>{` · ${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}{next ? <Text>{', next '}<Text bold color={ORANGE}>{next.version}</Text></Text> : null}</Text> : undefined)}
         {mr && 'status' in mr && fact('modrinth', 'download', count(mr.downloads), <Text>{' on Modrinth · '}<Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text></Text>)}
@@ -1681,21 +1712,6 @@ export const register: Register = on => {
     // One sidebar row: drawn as plain icon and text on a tint; the press is one invisible
     // Button laid over the whole row. Its label is figure spaces (a desktop trims ordinary
     // spaces away) and its own hover is see-through, so only the row's tint shows.
-    // The whole row is the button: invisible Buttons laid over it, last in the row so they
-    // are painted over everything there. A Button is one line of text tall and presses only
-    // on its label, so three stand stacked, each a label of figure spaces (a desktop trims
-    // ordinary ones) far wider than any row, with a see-through hover. A hotkey draws "4:"
-    // ahead of the first label: shifted left, the clip hides it instead of it covering the icon.
-    const cover = (key: string, onPress: () => void, hotkey?: string) => (
-      <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
-        <Box position="absolute" top={0} left={hotkey ? -4 : 0} width={300} flexDirection="column" gap={0}>
-          {[0, 1, 2].map(i => (
-            <Button key={i ? `${key}:${i}` : key} plain label={' '.repeat(200)} hover={{ backgroundColor: C.clear, color: C.clear, inverse: false }}
-              {...(hotkey && !i ? { hotkey } : {})} onPress={onPress} />
-          ))}
-        </Box>
-      </Box>
-    )
     const railRow = (key: string, lead: any, label: string, right: any, active: boolean, onPress: () => void, hotkey?: string, wide = railWide) => (
       <Box key={`rail:${key}`} position="relative" flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY="xs"
         borderStyle="round" borderColor={C.clear} backgroundColor={active ? C.accentBg : undefined}
@@ -2353,6 +2369,41 @@ export const register: Register = on => {
     // --- detail views ---
     async function detailView(d: Detail) {
       const from = v.stack.length > 1 ? 'Back' : ({ code: 'Code', commits: 'Commits', prs: 'Pull requests', issues: 'Issues', releases: 'Releases', repos: 'Repositories' })[v.tab]
+      if (d.kind === 'stars' || d.kind === 'forks') {
+        const starred = d.kind === 'stars'
+        const people = await get(`${d.kind}|`, true, () => starred ? starsOf($) : forksOf($))
+        const total = (starred ? repo?.stars : repo?.forks) ?? people.length
+        return (
+          <Box flexDirection="column" gap="sm">
+            {backBar('← Back')}
+            <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
+              {icon(starred ? 'star' : 'fork', C.subtle, 16)}
+              <Text bold color={C.text}>{`${total} ${starred ? (total === 1 ? 'stargazer' : 'stargazers') : (total === 1 ? 'fork' : 'forks')}`}</Text>
+            </Box>
+            {people.length === 0
+              ? box(<Text color={C.subtle} italic>{starred ? 'Nobody has starred this yet.' : 'Nobody has forked this yet.'}</Text>)
+              : (
+                <Box flexDirection="column" gap={0}>
+                  {rule('rule:top')}
+                  {people.flatMap(p => [
+                    <Box key={`person:${p.url}`} position="relative" flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY="xs"
+                      hover={rich ? { backgroundColor: C.hover } : undefined}>
+                      <Box flexShrink={0}>{avatar(p.who, 18)}</Box>
+                      <Box flexShrink={1} minWidth={0}><Text color={C.text} wrap="truncate-end">{p.title}</Text></Box>
+                      <Box flexGrow={1} />
+                      <Box flexDirection="row" columnGap="sm" alignItems="center" flexShrink={0}>
+                        {p.meta && <Text size="caption" color={C.subtle}>{p.meta}</Text>}
+                        {p.when && <Text size="caption" color={C.subtle}>{ago(p.when)}</Text>}
+                      </Box>
+                      {cover(`who:${p.url}`, () => void $.ui.open({ url: p.url } as any).catch(() => {}))}
+                    </Box>,
+                    rule(`rule:${p.url}`),
+                  ])}
+                </Box>
+              )}
+          </Box>
+        )
+      }
       if (d.kind === 'image') {
         const pic = pictures.get(d.id)
         void loadLarge($, d.id)

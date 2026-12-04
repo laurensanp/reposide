@@ -26,6 +26,8 @@ const OUT: [RegExp, string][] = [
   [/^gh pr list/, JSON.stringify([PR])],
   [/^gh issue list/, JSON.stringify([ISSUE])],
   [/^gh issue view 3/, JSON.stringify(ISSUE_VIEW)],
+  [/stargazers/, JSON.stringify([{ starred_at: '2026-11-10T00:00:00Z', user: { login: 'alice', html_url: 'https://github.com/alice' } }])],
+  [/\/forks\?/, JSON.stringify([{ full_name: 'bob/r', owner: { login: 'bob' }, html_url: 'https://github.com/bob/r', stargazers_count: 2, created_at: '2026-11-12T00:00:00Z' }])],
   [/^gh api repos\/\{owner\}\/\{repo\}\/issues\/3\/timeline/, JSON.stringify([{ event: 'labeled', actor: { login: 'o' }, created_at: '2026-11-16T12:00:00Z', label: { name: 'bug', color: 'd73a4a' } }])],
   [/^gh pr view 4/, JSON.stringify({ ...PR, state: 'CLOSED', body: 'Interop fixes', createdAt: '2026-11-16T00:00:00Z', reviews: [], files: [], commits: [], baseRefName: 'main', headRefName: 'fix', isCrossRepository: true, headRepositoryOwner: { login: 'x' },
     comments: [{ author: { login: 'o' }, body: 'Thanks, most of it went in', createdAt: '2026-11-22T15:31:20Z', url: 'https://github.com/o/r/pull/4#issuecomment-888' }] })],
@@ -71,6 +73,13 @@ test('tabs draw, an issue opens inside the panel', async ($, on) => {
     expect(await seen({ key: 'f:mod' }), 'check 3').toBeDefined()
     expect(await seen({ type: 'Text', text: /1 uncommitted/ }), 'check 4').toBeDefined()
     expect(await seen({ type: 'Text', text: /↑ 2/ }), 'check 5').toBeDefined()
+    // Stars and forks open the people behind them.
+    await pressWhenDrawn({ key: 'fact:stars' })
+    expect(await seen({ type: 'Text', text: /alice/ }), 'a stargazer').toBeDefined()
+    await pressWhenDrawn({ key: 'back' })
+    await pressWhenDrawn({ key: 'fact:forks' })
+    expect(await seen({ type: 'Text', text: /bob\/r/ }), 'a fork').toBeDefined()
+    await pressWhenDrawn({ key: 'back' })
     await pressWhenDrawn({ key: 'tab:prs' })
     expect(await seen({ type: 'Text', text: /#4/ }), 'check 6').toBeDefined()
     expect(await seen({ type: 'Text', text: /\+5/ }), 'check 7').toBeDefined()
