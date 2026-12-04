@@ -2,7 +2,7 @@
 
 *your repo, beside Claude*
 
-A side panel in the Claude Code desktop app that shows the GitHub repository of the folder you are working in: code, commits, pull requests, issues and releases, all readable inside the panel. You can comment on issues, PRs and commits (with pictures and files), edit and delete your own comments, and the panel updates live.
+A side panel in the Claude Code desktop app for the GitHub repository of the folder you work in. It shows the code, commits, pull requests, issues and releases, and you read them in the panel. You can comment on issues, PRs and commits, with pictures and files, and edit or delete your own comments. The panel updates live.
 
 Open it with `/github` (or `/reposide`), or with the GitHub button in the row above the message box (shown in git repositories).
 
@@ -42,9 +42,15 @@ Paste this into Claude Code:
 ## Using it
 
 - **Follows your work**: it shows the GitHub repository of the session's folder, and switches by itself when Claude edits files or runs commands (`cd`, `git -C`) in another GitHub repository.
-- **Tabs**: Code, Commits, PRs, Issues, Releases. An orange dot with a number marks unread activity.
+- **Sidebar**: the repository switcher on top, then the tabs in two groups (Repository: Code, Commits, Releases; Work: Issues, PRs) and the `gh` account you are signed in with at the bottom. A number in a white circle marks unread activity.
+- **Switch repositories**: click the repository's name at the top of the sidebar. The dropdown lists the owner's latest repositories: one already cloned next to the shown one opens in the panel, any other is cloned there first. **All repositories** lists every one.
+- **New issue** (on the Issues tab, or N): title and description in the panel; **Create issue** files it and opens it.
+- **Issues and PRs**: Open, Closed or All; **Mine** keeps the ones you opened or are assigned to; search by title or #number; **Group** by label or status. Open milestones show above the issues with how much is done and their due date.
+- **Labels and assignees**: on an open issue or PR, **Labels** and **Assign** open a picker; a press adds or removes one.
+- **Keys** while the panel has focus: 1 to 5 for the tabs, N for a new issue on the Issues tab.
 - **Open anything**: click an issue, PR, commit or release to read it in the panel. Click a picture to see it large.
 - **Comment**: type in the box at the bottom. Enter sends, Ctrl+Enter (or Shift+Enter) starts a new line.
+- **React**: reactions show under issues, PRs, comments, reviews, commit comments and releases, with the count; hover to see who. **React** under a message opens GitHub's reactions; press one you gave (tinted) to take it back.
 - **Attach**: Ctrl+V a copied picture or file, or use **+** (Upload a file, Paste from clipboard).
 - **Your messages**: Edit puts the text into the message box at the bottom (➤ saves, Cancel above the box); Delete asks first.
 - **Back and forward**: the back link, or mouse buttons 4 and 5 while the panel has focus.
@@ -53,14 +59,15 @@ Paste this into Claude Code:
 - **Commit** (the orange "● 1 uncommitted" in the panel's header, "Commit now" on hover): Claude commits the changes in small commits by topic, without a version bump or push. Everything is committed except secrets and build output.
 - **Fix in a session** (on an open issue): Claude gets the issue, its comments, pictures and attached logs, fixes it and commits with `Fixes #n`; the issue's row shows whether Claude is queued, working or done.
 - **Crash reports**: logs and crash reports attached to an issue (or pasted in it) show as a card with the exception, the first line in the repo's own code, mod versions that differ from the ones the project uses, and the player's GPU, Java, launcher and shader pack; **Whole log** opens it, **Give to Claude** hands it over.
-- **Release radar** (under the header): the latest release, how many commits came since, the version they would make (a guess from the commit messages), and the status and downloads of the repo's own Modrinth project (its link in the mod metadata, or the README or CLAUDE.md link whose slug is the mod id or repo name; "not public yet" while it is in review).
+- **Release radar** (the line under the description): stars and forks, the latest release with the commits since and the version they would make (a guess from the commit messages), and the status and downloads of the repo's own Modrinth project (its link in the mod metadata, or the README or CLAUDE.md link whose slug is the mod id or repo name; "not public yet" while it is in review).
 - **Before and after**: a changed picture in a commit or a pull request's Files shows the old and the new one side by side.
 - **Made with Claude**: commits Claude co-authored are marked. **Ask Claude about this commit** hands the commit to Claude.
-- The tabs always stay on one row: in a narrow panel the counts go first, then the names of the tabs that aren't open.
+- **Commits** are grouped by day, each with its author's picture.
+- In a narrow panel the tabs keep their icons and drop their names. In a terminal they stand in one row above the content.
 
 ## What runs in the background
 
-The panel only talks to GitHub through your own `gh` and `git`. The one exception is the release radar: when the README, CLAUDE.md or fabric.mod.json names a Modrinth project, it asks Modrinth's public API for that project's status and downloads (no login, at most every 30 minutes). It sends nothing anywhere else and stores only which items you have already seen (in Claude Code's own plugin storage).
+The panel talks to GitHub through your own `gh` and `git`. The release radar is the one exception: when the README, CLAUDE.md or fabric.mod.json names a Modrinth project, it asks Modrinth's public API for that project's status and downloads (no login, at most every 30 minutes). It sends nothing anywhere else and stores only which items you have already seen (in Claude Code's own plugin storage).
 
 On Windows it starts small PowerShell scripts. All of them are in [`hooks/register.tsx`](hooks/register.tsx), readable as plain text:
 

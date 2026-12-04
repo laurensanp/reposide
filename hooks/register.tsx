@@ -34,6 +34,9 @@ const C = {
   clear: '#00000000',
 }
 
+// An icon on a disc: the narrow sidebar's tab, a circle where the wide one has a pill.
+const badge = (body: string, color: string, bg: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${bg}"/><g transform="translate(8 8)" fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body.replaceAll('$C', color)}</g></svg>`
 const svg = (body: string, color: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body.replaceAll('$C', color)}</svg>`
 const ICON: Record<string, string> = {
@@ -55,6 +58,11 @@ const ICON: Record<string, string> = {
   clipboard: '<path d="M5.5 2.75H4a1.25 1.25 0 0 0-1.25 1.25v9.25A1.25 1.25 0 0 0 4 14.5h8a1.25 1.25 0 0 0 1.25-1.25V4A1.25 1.25 0 0 0 12 2.75h-1.5M6 1.75h4v2H6z"/>',
   pencil: '<path d="M10.75 2.75l2.5 2.5-7.5 7.5H3.25v-2.5z"/>',
   trash: '<path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.75 9h6l.75-9"/>',
+  chevronDown: '<path d="M4 6l4 4 4-4"/>',
+  chevronUp: '<path d="M4 10l4-4 4 4"/>',
+  star: '<path d="M8 1.75l1.9 3.85 4.25.62-3.08 3 .73 4.23L8 11.46l-3.8 2 .73-4.23-3.08-3 4.25-.62z"/>',
+  fork: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="12" cy="3.5" r="1.6"/><circle cx="8" cy="12.5" r="1.6"/><path d="M4 5.1v1.15c0 1.1.9 2 2 2h4c1.1 0 2-.9 2-2V5.1M8 8.25v2.65"/>',
+  download: '<path d="M8 2v8M4.5 6.75L8 10.25l3.5-3.5M2.75 13.25h10.5"/>',
   close: '<circle cx="8" cy="8" r="6.25"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/>',
 }
 
@@ -86,6 +94,16 @@ type Row = {
   id?: string; meta: string; messages?: number; plus?: number; minus?: number
   labels?: { name: string; color: string }[]; seenKey?: string
   claude?: boolean // a commit with a Claude co-author trailer
+  who?: string; when?: string // a commit's author and date: its avatar, its day
+  author?: string; assignees?: string[] // an issue's or PR's people, for "Mine"
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+// "Today", "Yesterday" or "Dec 3": the heading over a day's commits.
+export function dayOf(iso: string, now = new Date()): string {
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return 'Earlier'
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86400000)
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() !== now.getFullYear() ? `, ${d.getFullYear()}` : ''}`
 }
 type Entry = { name: string; isDir: boolean }
 
@@ -128,8 +146,9 @@ async function repoOf($: EngineInterface): Promise<Repo | null> {
       openIssues: r.openIssues.totalCount, openPrs: r.openPrs.totalCount, releases: r.releases.totalCount, activity,
       languages: r.languages.edges.map((l: any) => ({ name: l.node.name, color: l.node.color ?? '#8b949e', share: l.size / Math.max(1, r.languages.totalSize) })),
     }
-  } catch {
-    return null
+  } catch (err) {
+    // Kept as the slot's error: the header says why, and the next poll tries again.
+    throw err
   }
 }
 
@@ -148,11 +167,35 @@ async function localOf($: EngineInterface): Promise<Local> {
   }
 }
 
+// The owner's repositories, each with its local clone when one sits beside the shown repo.
+type RepoItem = { name: string; full: string; description: string; lang: string; stars: number; updated: string; isPrivate: boolean; url: string; local?: string }
+const parentOf = (dir: string) => dir.replace(/[\\/][^\\/]+[\\/]?$/, '')
+async function reposOf($: EngineInterface, owner: string): Promise<RepoItem[]> {
+  const list = await json($, ['gh', 'repo', 'list', owner, '--limit', '100', '--json', 'name,nameWithOwner,description,primaryLanguage,stargazerCount,updatedAt,isPrivate,url'])
+  const local = new Map<string, string>()
+  const parent = parentOf(repoTop)
+  if (parent && parent !== repoTop) {
+    const dirs = await $.fs.list(parent).catch(() => [])
+    await Promise.all(dirs.filter(d => d.kind === 'dir').map(async d => {
+      const path = `${parent}/${d.name}`
+      const r = await $.process.run(['git', '-C', path, 'remote', 'get-url', 'origin']).catch(() => null)
+      const m = r?.exitCode === 0 ? /github\.com[:/]([^/]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(r.stdout.trim()) : null
+      if (m) local.set(m[1]!.toLowerCase(), path)
+    }))
+  }
+  return list
+    .map((r: any) => ({
+      name: r.name, full: r.nameWithOwner, description: r.description ?? '', lang: r.primaryLanguage?.name ?? '',
+      stars: r.stargazerCount ?? 0, updated: r.updatedAt, isPrivate: !!r.isPrivate, url: r.url, local: local.get(String(r.nameWithOwner).toLowerCase()),
+    }))
+    .sort((a: RepoItem, b: RepoItem) => Date.parse(b.updated) - Date.parse(a.updated))
+}
+
 async function commitsOf($: EngineInterface): Promise<Row[]> {
   const out = await run($, ['git', 'log', '-50', '--format=%h%x09%H%x09%aI%x09%an%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)%x09%s'])
   return out.trim().split('\n').filter(Boolean).map(line => {
     const [short = '', full = '', when = '', who = '', co = '', subject = ''] = line.split('\t')
-    return { key: full, id: short, title: subject, icon: { name: 'commit', color: C.muted }, open: { kind: 'commit', id: full }, meta: `${who} committed ${ago(when)}`, claude: /\bclaude\b/i.test(co) }
+    return { key: full, id: short, title: subject, icon: { name: 'commit', color: C.muted }, open: { kind: 'commit', id: full }, meta: `${who} · ${ago(when)}`, claude: /\bclaude\b/i.test(co), who, when }
   })
 }
 
@@ -232,17 +275,20 @@ async function releasesOf($: EngineInterface): Promise<Row[]> {
     state: r.isLatest ? { text: 'Latest', icon: '', color: C.open } : r.isPrerelease ? { text: 'Pre-release', icon: '', color: '#d29922' } : r.isDraft ? { text: 'Draft', icon: '', color: C.muted } : undefined,
     open: { kind: 'release', id: r.tagName },
     meta: `${r.tagName}, published ${ago(r.publishedAt)}`,
+    id: r.tagName, when: r.publishedAt,
   }))
 }
 
 async function prsOf($: EngineInterface, filter: Filter): Promise<Row[]> {
-  const list = await json($, ['gh', 'pr', 'list', '--state', filter, '-L', '40', '--json', 'number,title,state,isDraft,author,updatedAt,additions,deletions,labels,comments'])
+  const list = await json($, ['gh', 'pr', 'list', '--state', filter, '-L', '40', '--json', 'number,title,state,isDraft,author,updatedAt,additions,deletions,labels,comments,assignees'])
   return list.map((x: any) => {
     const st = PR_STATE(x.state, x.isDraft)
     return {
       key: `pr#${x.number}`, seenKey: `pr#${x.number}`, title: x.title, state: st, icon: { name: st.icon, color: st.color },
+      author: x.author?.login, assignees: (x.assignees ?? []).map((a: any) => a.login),
       open: { kind: 'pr', id: String(x.number) },
       meta: `#${x.number} opened by ${x.author?.login ?? '?'}, updated ${ago(x.updatedAt)}`,
+      id: `#${x.number}`, when: x.updatedAt,
       messages: x.comments?.length ?? 0, plus: x.additions, minus: x.deletions,
       labels: (x.labels ?? []).map((l: any) => ({ name: l.name, color: `#${l.color}` })),
     }
@@ -250,17 +296,35 @@ async function prsOf($: EngineInterface, filter: Filter): Promise<Row[]> {
 }
 
 async function issuesOf($: EngineInterface, filter: Filter): Promise<Row[]> {
-  const list = await json($, ['gh', 'issue', 'list', '--state', filter, '-L', '40', '--json', 'number,title,state,stateReason,author,updatedAt,labels,comments'])
+  const list = await json($, ['gh', 'issue', 'list', '--state', filter, '-L', '40', '--json', 'number,title,state,stateReason,author,updatedAt,labels,comments,assignees'])
   return list.map((x: any) => {
     const st = ISSUE_STATE(x.state, x.stateReason)
     return {
       key: `issue#${x.number}`, seenKey: `issue#${x.number}`, title: x.title, state: st, icon: { name: st.icon, color: st.color },
+      author: x.author?.login, assignees: (x.assignees ?? []).map((a: any) => a.login),
       open: { kind: 'issue', id: String(x.number) },
       meta: `#${x.number} opened by ${x.author?.login ?? '?'}, updated ${ago(x.updatedAt)}`,
+      id: `#${x.number}`, when: x.updatedAt,
       messages: x.comments?.length ?? 0,
       labels: (x.labels ?? []).map((l: any) => ({ name: l.name, color: `#${l.color}` })),
     }
   })
+}
+
+// The repo's labels and the people an issue can be assigned to: what the pickers offer.
+const labelsOf = async ($: EngineInterface): Promise<{ name: string; color: string }[]> =>
+  (await json($, ['gh', 'label', 'list', '-L', '100', '--json', 'name,color'])).map((l: any) => ({ name: l.name, color: `#${l.color}` }))
+const assignableOf = async ($: EngineInterface): Promise<string[]> =>
+  (await run($, ['gh', 'api', 'repos/{owner}/{repo}/assignees', '--paginate', '-q', '.[].login'])).split('\n').map(s => s.trim()).filter(Boolean)
+// Open milestones, GitHub's cycles: done and open counts and the due date.
+type Milestone = { title: string; open: number; closed: number; due: string | null }
+const milestonesOf = async ($: EngineInterface): Promise<Milestone[]> =>
+  (await json($, ['gh', 'api', 'repos/{owner}/{repo}/milestones?state=open&sort=due_on'])).map((m: any) => ({ title: m.title, open: m.open_issues, closed: m.closed_issues, due: m.due_on }))
+// Issues and PRs a person narrows the list to: search text (title or #number) and "mine".
+export function matches(r: { title: string; key: string; author?: string; assignees?: string[] }, q: string, mine: string): boolean {
+  const t = q.trim().toLowerCase()
+  if (t && !r.title.toLowerCase().includes(t) && !`#${r.key.split('#')[1] ?? ''}`.startsWith(t.startsWith('#') ? t : `#${t}`)) return false
+  return !mine || r.author === mine || !!r.assignees?.includes(mine)
 }
 
 async function treeOf($: EngineInterface, dir: string): Promise<Entry[]> {
@@ -275,19 +339,70 @@ const lastCommitOf = async ($: EngineInterface, path: string) =>
   (await run($, ['git', 'log', '-1', '--format=%h%x09%H%x09%s%x09%an%x09%aI', '--', path || '.'])).trim()
 const fileOf = async ($: EngineInterface, path: string) => cap(await run($, ['git', 'show', `HEAD:${path}`]), 60000)
 
-const issueOf = ($: EngineInterface, n: string) =>
-  json($, ['gh', 'issue', 'view', n, '--json', 'number,title,state,stateReason,author,body,comments,labels,createdAt,assignees'])
-const prOf = ($: EngineInterface, n: string) =>
-  json($, ['gh', 'pr', 'view', n, '--json', 'number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles,baseRefOid,headRefOid'])
+// --- reactions ---
+// GitHub names the reactions a post can take (a release takes fewer), so the picker shows those.
+const EMOJI: Record<string, string> = { THUMBS_UP: '👍', THUMBS_DOWN: '👎', LAUGH: '😄', HOORAY: '🎉', CONFUSED: '😕', HEART: '❤️', ROCKET: '🚀', EYES: '👀' }
+type Reaction = { content: string; mine: boolean; count: number; who: string[] }
+type Reacts = { can: boolean; list: Reaction[] }
+type Post = { id: string; reacts: Reacts; slot: string } // a message, and the slot it was loaded into
+let picker = '' // the message whose reaction picker is open
+let ownerMenu = false // the repository switcher under the owner's name is open
+// The issue and PR lists' tools: search text, "mine" alone, grouping. Kept for the session.
+let query = ''
+let mineOnly = false
+let groupBy: 'none' | 'label' | 'status' = 'none'
+// The new-issue form while it is open; null when it is not.
+let newIssue: { title: string; body: string; busy?: boolean; error?: string } | null = null
+// Which property picker is open on an issue or PR ('issue|3:labels'), '' for none.
+let propPicker = ''
+const reacting = new Set<string>()
+const REACT_Q = 'query($ids:[ID!]!){nodes(ids:$ids){... on Reactable{viewerCanReact reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{... on Actor{login}}}}}}}'
+// Puts each post's reactions on it as `reacts`; without an answer the posts stay plain.
+async function addReacts($: EngineInterface, posts: any[]) {
+  const all = posts.filter(p => p.node_id ?? p.id)
+  for (let i = 0; i < all.length; i += 100) { // GitHub takes 100 ids a query
+    const part = all.slice(i, i + 100)
+    const r = await json($, ['gh', 'api', 'graphql', '-f', `query=${REACT_Q}`, ...part.flatMap(p => ['-f', `ids[]=${p.node_id ?? p.id}`])]).catch(() => null)
+    part.forEach((p, j) => {
+      const n = r?.data?.nodes?.[j]
+      if (n?.reactionGroups) p.reacts = {
+        can: n.viewerCanReact,
+        list: n.reactionGroups.map((g: any): Reaction => ({ content: g.content, mine: g.viewerHasReacted, count: g.reactors.totalCount, who: g.reactors.nodes.map((x: any) => x?.login).filter(Boolean) })),
+      }
+    })
+  }
+}
+const postOf = (x: any, slot: string): Post | undefined => x.reacts && { id: String(x.node_id ?? x.id), reacts: x.reacts, slot }
+export const reactedBy = (g: Reaction) => {
+  const names = g.who.slice(0, 10)
+  const more = g.count - names.length
+  return `${names.join(', ')}${more > 0 ? `${names.length ? ' and ' : ''}${more} more` : ''} reacted with ${EMOJI[g.content] ?? g.content}`
+}
+
+const issueOf = async ($: EngineInterface, n: string) => {
+  const x = await json($, ['gh', 'issue', 'view', n, '--json', 'id,number,title,state,stateReason,author,body,comments,labels,createdAt,assignees'])
+  await addReacts($, [x, ...x.comments])
+  return x
+}
+const prOf = async ($: EngineInterface, n: string) => {
+  const x = await json($, ['gh', 'pr', 'view', n, '--json', 'id,number,title,state,isDraft,author,body,comments,reviews,labels,createdAt,additions,deletions,headRefName,baseRefName,headRepositoryOwner,isCrossRepository,files,commits,reviewDecision,mergedAt,changedFiles,baseRefOid,headRefOid,assignees'])
+  await addReacts($, [x, ...x.comments, ...x.reviews])
+  return x
+}
 const prDiffOf = async ($: EngineInterface, n: string) => cap(await run($, ['gh', 'pr', 'diff', n]))
-const releaseOf = ($: EngineInterface, tag: string) =>
-  json($, ['gh', 'release', 'view', tag, '--json', 'tagName,name,body,publishedAt,author,assets,isPrerelease,isDraft'])
+const releaseOf = async ($: EngineInterface, tag: string) => {
+  const x = await json($, ['gh', 'release', 'view', tag, '--json', 'id,tagName,name,body,publishedAt,author,assets,isPrerelease,isDraft'])
+  await addReacts($, [x])
+  return x
+}
 
 async function commitOf($: EngineInterface, sha: string) {
   try {
-    const head = await run($, ['git', 'show', '-s', '--format=%H%x00%an%x00%aI%x00%B', sha])
+    const [head, diff] = await Promise.all([
+      run($, ['git', 'show', '-s', '--format=%H%x00%an%x00%aI%x00%B', sha]),
+      run($, ['git', 'show', '--format=', '--patch', sha]),
+    ])
     const [full = '', who = '', when = '', message = ''] = head.split('\0')
-    const diff = await run($, ['git', 'show', '--format=', '--patch', sha])
     return { sha: full.trim(), parent: `${full.trim()}^`, who, when, message: message.trim(), diff: cap(diff) }
   } catch {
     // Not in the local clone (a fork's PR commit): ask GitHub.
@@ -297,8 +412,11 @@ async function commitOf($: EngineInterface, sha: string) {
   }
 }
 
-const commitCommentsOf = async ($: EngineInterface, sha: string) =>
-  (await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}/comments`]).catch(() => [])) as any[]
+const commitCommentsOf = async ($: EngineInterface, sha: string) => {
+  const list = (await json($, ['gh', 'api', `repos/{owner}/{repo}/commits/${sha}/comments`]).catch(() => [])) as any[]
+  await addReacts($, list)
+  return list
+}
 
 /** One unified diff split per file: [path, its hunks, +, -, the file's whole part]. */
 function splitDiff(diff: string): [string, string, number, number, string][] {
@@ -897,7 +1015,7 @@ async function pasteClipboard($: EngineInterface, k: string) {
 // Every value the pane shows sits here under a key with its fetcher. The poller
 // fetches again what the last drawing used and redraws only when a value changed.
 
-type Slot = { value: unknown; json: string; gh: boolean; fetch: () => Promise<unknown>; error?: unknown }
+type Slot = { value: unknown; json: string; gh: boolean; fetch: () => Promise<unknown>; error?: unknown; stale?: boolean }
 const slots = new Map<string, Slot>()
 let used = new Set<string>()
 let tick = 0
@@ -934,6 +1052,61 @@ async function follow($: EngineInterface, dir: string) {
   } catch {}
 }
 
+// --- kept answers: what the panel showed last time, per repository, in $.store ---
+// A reopened panel draws them at once and fetches fresh ones behind them.
+const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\|)/
+const KEEP_MAX = 200_000 // one answer's JSON; a bigger one (a huge diff) is only fetched
+let kept: Record<string, unknown> = {} // this repository's
+let keptShared: Record<string, unknown> = {} // the repository lists, the same in every repository
+let keptFor: string | null = null
+let persist: () => void = () => {} // set where the pane draws, as redraw is
+let keptSaving = false
+const bucket = (key: string) => (key.startsWith('repos|') ? keptShared : kept)
+async function loadKept($: EngineInterface) {
+  if (keptFor === repoTop) return
+  const first = keptFor === null
+  keptFor = repoTop
+  kept = ((await $.store.get(`cache:${repoTop}`).catch(() => undefined)) as Record<string, unknown> | undefined) ?? {}
+  if (first) keptShared = ((await $.store.get('cache:shared').catch(() => undefined)) as Record<string, unknown> | undefined) ?? {}
+}
+function remember(key: string, json: string, value: unknown) {
+  if (!KEEP.test(key) || keptFor !== repoTop || json.length > KEEP_MAX) return
+  bucket(key)[key] = value
+  saveKept()
+}
+function forget(key: string) {
+  delete bucket(key)[key]
+  saveKept()
+}
+// Written a few seconds after the last change, the eight most recent repositories kept.
+function saveKept() {
+  if (keptSaving) return
+  keptSaving = true
+  persist()
+}
+async function writeKept($: EngineInterface) {
+  await $.clock.sleep(3000).then(async () => {
+    keptSaving = false
+    const top = keptFor
+    if (!top) return
+    await $.store.set(`cache:${top}`, kept)
+    await $.store.set('cache:shared', keptShared)
+    const index = (((await $.store.get('cache:index')) as string[] | undefined) ?? []).filter(t => t !== top)
+    index.unshift(top)
+    for (const old of index.splice(8)) await $.store.delete(`cache:${old}`)
+    await $.store.set('cache:index', index)
+  }).catch(() => { keptSaving = false })
+}
+function setSlot(key: string, slot: Slot) {
+  slots.set(key, slot)
+  if (slot.error === undefined) remember(key, slot.json, slot.value)
+}
+// A value that changed on GitHub because of something done here: dropped, kept copy too.
+function drop(key: string) {
+  slots.delete(key)
+  forget(key)
+}
+
 async function get<T>(key: string, gh: boolean, fetch: () => Promise<T>): Promise<T> {
   used.add(key)
   const slot = slots.get(key)
@@ -941,24 +1114,30 @@ async function get<T>(key: string, gh: boolean, fetch: () => Promise<T>): Promis
     if (slot.error !== undefined) throw slot.error
     return slot.value as T
   }
+  const old = keptFor === repoTop ? bucket(key)[key] : undefined
   if (!pending.has(key)) {
     pending.add(key)
     const gen = repoGen
     // An answer for the repository shown before a switch is dropped, not cached.
     fetch()
-      .then(value => { if (gen === repoGen) slots.set(key, { value, json: JSON.stringify(value), gh, fetch }) },
-        error => { if (gen === repoGen) slots.set(key, { value: undefined, json: '', gh, fetch, error }) })
+      .then(value => { if (gen === repoGen) setSlot(key, { value, json: JSON.stringify(value), gh, fetch }) },
+        // A failed refresh keeps the kept answer on screen.
+        error => { if (gen === repoGen && !slots.get(key)?.stale) slots.set(key, { value: undefined, json: '', gh, fetch, error }) })
       .finally(() => { if (gen === repoGen) pending.delete(key); redraw() })
+  }
+  if (old !== undefined) {
+    slots.set(key, { value: old, json: JSON.stringify(old), gh, fetch, stale: true })
+    return old as T
   }
   throw LOADING
 }
 
 // Fetch once ahead of a click, without joining the poll (that starts when it is opened).
-function prefetch(key: string, fetch: () => Promise<unknown>) {
-  if (slots.has(key) || pending.has(key)) return
+function prefetch(key: string, fetch: () => Promise<unknown>, gh = true) {
+  if ((slots.has(key) && !slots.get(key)!.stale) || pending.has(key)) return
   pending.add(key)
   const gen = repoGen
-  fetch().then(value => { if (gen === repoGen) slots.set(key, { value, json: JSON.stringify(value), gh: true, fetch }) }, () => {})
+  fetch().then(value => { if (gen === repoGen) setSlot(key, { value, json: JSON.stringify(value), gh, fetch }) }, () => {})
     .finally(() => { if (gen === repoGen) pending.delete(key) })
 }
 
@@ -979,7 +1158,7 @@ async function pollOnce($: EngineInterface, force: boolean) {
       const value = await slot.fetch()
       const text = JSON.stringify(value)
       if (text !== slot.json && gen === repoGen) {
-        slots.set(key, { value, json: text, gh: slot.gh, fetch: slot.fetch })
+        setSlot(key, { value, json: text, gh: slot.gh, fetch: slot.fetch })
         changed = true
       }
     } catch { /* keep the last good value */ }
@@ -1002,7 +1181,7 @@ export const register: Register = on => {
     if (!bandShown || (e.props as any).hasSurvey) return next(e)
     const { Box, Button, Text, Svg } = $.ui.resolve(e) as any
     return (
-      <Box flexDirection="row" gap={1} alignItems="center" justifyContent="flex-end">
+      <Box flexDirection="row" gap="sm" alignItems="center" justifyContent="flex-end">
         <Button key="band:open" plain onPress={() => void open($)}>
           <Text size="caption" color={C.subtle}>◆ GitHub</Text>
         </Button>
@@ -1040,7 +1219,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'push' }, async $ => {
     // Reached only where prompt.submit below did not turn /push into the steps.
-    return { text: 'Pushing: Claude takes it from here.', context: [PUSH_STEPS(repoTop)] }
+    return { text: 'Claude is pushing.', context: [PUSH_STEPS(repoTop)] }
   })
 
   on('command.run', { command: 'github' }, openCommand)
@@ -1097,11 +1276,11 @@ export const register: Register = on => {
       if (d.kind === 'commit') {
         if (files.length) return { drop: 'GitHub takes no pictures on commit comments. Send the text alone.' }
         await run($, ['gh', 'api', '--method', 'POST', `repos/{owner}/{repo}/commits/${d.id}/comments`, '-F', 'body=@-'], text)
-        slots.delete(`ccomments|${d.id}`)
+        drop(`ccomments|${d.id}`)
       } else {
         const noun = d.kind === 'issue' ? 'issue' : 'pr'
         await run($, ['gh', noun, 'comment', d.id, '--body-file', '-', ...files.flatMap(f => ['--attach', f])], text)
-        slots.delete(`${d.kind}|${d.id}`)
+        drop(`${d.kind}|${d.id}`)
       }
       redraw()
       const where = d.kind === 'commit' ? `commit ${d.id.slice(0, 7)}` : `#${d.id}`
@@ -1150,6 +1329,8 @@ export const register: Register = on => {
     const rich = e.surface !== 'terminal'
     const fill = (c: string) => (rich ? c : undefined)
     const edge = rich ? C.edge : 'promptBorder'
+    await loadKept($)
+    persist = () => void writeKept($)
     const v = await read($, view)
     // Every move goes through here, so mouse back/forward can retrace it.
     const go = (fn: (old: View) => View) => void update($, view, old => {
@@ -1199,8 +1380,9 @@ export const register: Register = on => {
     if (!me && !meAsked) { meAsked = true; void run($, ['gh', 'api', 'user', '-q', '.login']).then(t => { me = t.trim(); redraw() }, () => { meAsked = false }) }
     if (!tmpDir) void tempDir($).catch(() => {})
 
+    let repoError = ''
     const [repo, local] = await Promise.all([
-      get('repo', true, () => repoOf($)).catch(() => null),
+      get('repo', true, () => repoOf($)).catch(err => { repoError = err === LOADING ? '' : String((err as Error)?.message ?? err).split(/\r?\n/)[0]!; return null }),
       get('local', false, () => localOf($)).catch(() => null),
     ])
     // The accent is the repo's own: the colour GitHub gives its main language.
@@ -1213,6 +1395,8 @@ export const register: Register = on => {
     warm('releases', true, () => releasesOf($))
     warm('prs|all', true, () => prsOf($, 'all'))
     warm('issues|all', true, () => issuesOf($, 'all'))
+    warm(`issues|${v.filter}`, true, () => issuesOf($, v.filter))
+    warm(`prs|${v.filter}`, true, () => prsOf($, v.filter))
     warm('tree|', false, () => treeOf($, ''))
     warm('last|', false, () => lastCommitOf($, ''))
     const unreadIn = (kind: string) => [...unread].filter(k => k.startsWith(kind)).length
@@ -1220,9 +1404,18 @@ export const register: Register = on => {
     // --- pieces ---
     const icon = (name: string, color: string, px = 16) =>
       Svg ? <Svg source={svg(ICON[name] ?? '', color)} alt={name} width={px} height={px} /> : <Text color={color}>●</Text>
+    const avatar = (who: string, px = 26) => {
+      const hue = [...who].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7)
+      if (!Svg) return <Text color={C.subtle}>{who.slice(0, 1).toUpperCase()}</Text>
+      void loadAvatar($, who)
+      const face = avatars.get(who)
+      if (face && face !== 'loading')
+        return <Svg alt={who} width={px} height={px} source={`<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 26 26"><defs><clipPath id="c"><circle cx="13" cy="13" r="13"/></clipPath></defs><image href="${face}" width="26" height="26" clip-path="url(#c)"/><circle cx="13" cy="13" r="12.5" fill="none" stroke="#8b949e" stroke-opacity=".35"/></svg>`} />
+      return <Svg alt={who} width={px} height={px} source={`<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 26 26"><circle cx="13" cy="13" r="13" fill="hsl(${hue},45%,42%)"/><text x="13" y="17.5" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif" font-size="12" font-weight="600" fill="#fff">${(who[0] ?? '?').toUpperCase()}</text></svg>`} />
+    }
     // State reads like the list rows: the coloured icon and the word, no box around it.
     const stateMark = (st: State) => (
-      <Box flexDirection="row" gap={1} alignItems="center">
+      <Box flexDirection="row" gap="sm" alignItems="center">
         {icon(st.icon, st.color, 14)}<Text size="caption" bold color={st.color}>{st.text}</Text>
       </Box>
     )
@@ -1230,7 +1423,7 @@ export const register: Register = on => {
       <Text size="caption" weight="semibold" color={color}>{text}</Text>
     )
     const box = (children: any) => (
-      <Box flexDirection="column" gap={1} paddingX={1}>{children}</Box>
+      <Box flexDirection="column" gap="sm" paddingX="sm">{children}</Box>
     )
     // A bar as wide as its box with round ends: two half-circle caps around a middle
     // that is drawn far too wide and clipped (the pane's width in pixels is unknown).
@@ -1293,7 +1486,7 @@ export const register: Register = on => {
       if (!attached.length) return body
       for (const a of attached) void loadPicture($, a.url)
       return (
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap="sm">
           {linked ? body : null}
           {attached.map(a => {
             const pic = pictures.get(a.url)
@@ -1329,39 +1522,53 @@ export const register: Register = on => {
     const slug = modrinthSlug.get(repoTop)
     const mr = slug && slug !== 'loading' ? modrinth.get(slug)?.value : null
     const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n))
-    const radar = (latest || mr) && (
-      <Box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap" alignItems="center">
-        {latest && <Text size="caption" color={C.subtle}>◇ <Text bold color={C.text}>{latest.key}</Text></Text>}
-        {since && <Text size="caption" color={C.subtle}>{`${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}</Text>}
-        {next && <Text size="caption" color={C.subtle}>next <Text bold color={ORANGE}>{next.version}</Text>{` (${next.level})`}</Text>}
-        {mr && 'missing' in mr && <Text size="caption" color={C.subtle}>Modrinth <Text color="#d29922">not public yet</Text></Text>}
-        {mr && 'status' in mr && <Text size="caption" color={C.subtle}>Modrinth <Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text>, <Text bold color={C.text}>{count(mr.downloads)}</Text> downloads</Text>}
+    // --- the repository's figures: one quiet line of facts under the description, as
+    // GitHub's own header has them, no cards. Each an icon, a value and its word.
+    const fact = (key: string, ic: string, value: string, rest?: any) => (
+      <Box key={`fact:${key}`} flexDirection="row" gap="xs" alignItems="center">
+        {icon(ic, C.subtle, 14)}
+        <Text size="caption" color={C.subtle}><Text bold color={C.text}>{value}</Text>{rest}</Text>
+      </Box>
+    )
+    const stats = (repo || latest || mr) && (
+      <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" alignItems="center">
+        {repo && fact('stars', 'star', String(repo.stars), repo.stars === 1 ? ' star' : ' stars')}
+        {repo && fact('forks', 'fork', String(repo.forks), repo.forks === 1 ? ' fork' : ' forks')}
+        {latest && fact('release', 'tag', latest.key,
+          since ? <Text>{` · ${since.length} ${since.length === 1 ? 'commit' : 'commits'} since`}{next ? <Text>{', next '}<Text bold color={ORANGE}>{next.version}</Text></Text> : null}</Text> : undefined)}
+        {mr && 'status' in mr && fact('modrinth', 'download', count(mr.downloads), <Text>{' on Modrinth · '}<Text color={mr.status === 'approved' ? C.open : '#d29922'}>{mr.status}</Text></Text>)}
+        {mr && 'missing' in mr && fact('modrinth', 'download', 'Modrinth', <Text color="#d29922">{' not public yet'}</Text>)}
       </Box>
     )
 
-    // --- header ---
+    // --- header: the owner opens their repositories, the name is the repo shown ---
     const header = (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" gap={1} alignItems="center">
+      <Box flexDirection="column" gap="sm">
+        <Box flexDirection="row" gap="sm" alignItems="center">
           {Svg ? <Svg source={MARK} alt="GitHub" width={22} height={22} /> : <Text color={C.subtle}>◆</Text>}
-          <Text size="heading" color={C.subtle}>{repo?.owner ?? 'local'}</Text>
+          {/* Without the sidebar (the terminal) the owner's name is the switcher. */}
+          {repo && !Svg
+            ? <Button key="owner" plain onPress={() => { ownerMenu = !ownerMenu; redraw() }}><Text size="heading" color={C.subtle}>{`${repo.owner} ${ownerMenu ? '▴' : '▾'}`}</Text></Button>
+            : <Text size="heading" color={C.subtle}>{repo?.owner ?? 'local'}</Text>}
           <Text size="heading" color={C.subtle}>/</Text>
           <Text size="heading" bold color={C.text}>{repo?.name ?? 'repository'}</Text>
+          <Box flexGrow={1} />
+          {local && <Text size="caption" color={C.subtle} wrap="truncate-end">⎇ <Text color={ORANGE} bold>{local.branch}</Text></Text>}
         </Box>
         {repo?.description ? <Text color={C.subtle} size="footnote">{repo.description}</Text> : null}
-        <Box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap" alignItems="center">
-          {local && <Text size="caption" color={C.subtle} wrap="truncate-end">on <Text color={ORANGE} bold>{local.branch}</Text></Text>}
-          {repo && <Text size="caption" color={C.subtle}>★ <Text bold color={C.text}>{repo.stars}</Text> stars</Text>}
-          {repo && <Text size="caption" color={C.subtle}>⑂ <Text bold color={C.text}>{repo.forks}</Text> forks</Text>}
-          {local && local.changed > 0 && chip('commit', `● ${local.changed} uncommitted`, '● Commit now', ORANGE, COMMIT_STEPS(repoTop))}
-          {local && local.ahead > 0 && chip('push', `↑ ${local.ahead} to push`, '↑ Push now', C.open, PUSH_STEPS(repoTop))}
-          {local && local.behind > 0 && <Text size="caption" color={C.closed}>↓ {local.behind} to pull</Text>}
-        </Box>
-        {radar}
+        {repoError && <Text size="caption" color={C.closed} wrap="truncate-end">{`Repository details not loaded: ${repoError}`}</Text>}
+        {local && (local.changed > 0 || local.ahead > 0 || local.behind > 0) && (
+          <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" alignItems="center">
+            {local.changed > 0 && chip('commit', `● ${local.changed} uncommitted`, '● Commit now', ORANGE, COMMIT_STEPS(repoTop))}
+            {local.ahead > 0 && chip('push', `↑ ${local.ahead} to push`, '↑ Push now', C.open, PUSH_STEPS(repoTop))}
+            {local.behind > 0 && <Text size="caption" color={C.closed}>↓ {local.behind} to pull</Text>}
+          </Box>
+        )}
+        {stats}
         {repo && repo.languages.length > 0 && Svg && (
-          <Box flexDirection="column" gap={0} paddingTop={1}>
+          <Box flexDirection="column" gap="sm">
             {roundBar('langbar', repo.languages.map(l => ({ color: l.color, grow: l.share, alt: `${l.name} ${Math.round(l.share * 100)}%` })), 6)}
-            <Box flexDirection="row" columnGap={2} flexWrap="wrap">
+            <Box flexDirection="row" columnGap="md" flexWrap="wrap">
               {repo.languages.map(l => (
                 <Text size="caption" color={C.subtle}><Text color={l.color}>●</Text> <Text color={C.text}>{l.name}</Text> {Math.round(l.share * 1000) / 10}%</Text>
               ))}
@@ -1382,7 +1589,7 @@ export const register: Register = on => {
     // GitHub's repo nav: plain text tabs, a glyph, a count pill, the open one carried
     // by an accent bar under it. The whole tab is one button.
     const PILL_PX = 20 // the pill's height: exactly one tab row (measured), or it is clipped
-    const GLYPH: Record<Tab, string> = { code: '‹›', commits: '◦', prs: '⇄', issues: '◎', releases: '◇' }
+    const GLYPH: Record<Tab, string> = { code: '‹›', commits: '◦', prs: '⇄', issues: '◎', releases: '◇', repos: '▤' }
     // All tabs stay on one row: a narrower pane drops the counts first, then the closed
     // tabs' names (their glyphs stay). The app keeps a width the person dragged, so the
     // mod cannot reset it; it fits the row to it instead.
@@ -1407,7 +1614,8 @@ export const register: Register = on => {
                   {roundBar(`pill:${id}`, [{ color: C.accentBg, grow: 1, alt: 'open tab' }], PILL_PX)}
                 </Box>
               )}
-              <Button key={`tab:${id}`} plain onPress={() => set({ tab: id, file: null, stack: [] })}>
+              <Button key={`tab:${id}`} plain hotkey={({ code: '1', commits: '2', releases: '3', issues: '4', prs: '5' } as Record<string, string>)[id]}
+                onPress={() => { newIssue = null; set({ tab: id, file: null, stack: [] }) }}>
                 <Text color={active ? C.text : C.subtle}>{tabText(label, count, level, active, id)}</Text>
               </Button>
               {fresh > 0 && (
@@ -1423,6 +1631,92 @@ export const register: Register = on => {
           )
         })}
       </Box>
+    )
+
+    // Where pictures draw, the tabs stand as a rail down the left: one row each, icon, name,
+    // count, the open one on an accent tint. A narrow pane keeps the icons alone.
+    const railWide = cols >= 60
+    // One sidebar row: drawn as plain icon and text on a tint; the press is one invisible
+    // Button laid over the whole row. Its label is figure spaces (a desktop trims ordinary
+    // spaces away) and its own hover is see-through, so only the row's tint shows.
+    // The whole row is the button: invisible Buttons laid over it, last in the row so they
+    // are painted over everything there. A Button is one line of text tall and presses only
+    // on its label, so three stand stacked, each a label of figure spaces (a desktop trims
+    // ordinary ones) far wider than any row, with a see-through hover. A hotkey draws "4:"
+    // ahead of the first label: shifted left, the clip hides it instead of it covering the icon.
+    const cover = (key: string, onPress: () => void, hotkey?: string) => (
+      <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
+        <Box position="absolute" top={0} left={hotkey ? -4 : 0} width={300} flexDirection="column" gap={0}>
+          {[0, 1, 2].map(i => (
+            <Button key={i ? `${key}:${i}` : key} plain label={' '.repeat(200)} hover={{ backgroundColor: C.clear, color: C.clear, inverse: false }}
+              {...(hotkey && !i ? { hotkey } : {})} onPress={onPress} />
+          ))}
+        </Box>
+      </Box>
+    )
+    const railRow = (key: string, lead: any, label: string, right: any, active: boolean, onPress: () => void, hotkey?: string, wide = railWide) => (
+      <Box key={`rail:${key}`} position="relative" flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY="xs"
+        borderStyle="round" borderColor={C.clear} backgroundColor={active ? C.accentBg : undefined}
+        hover={{ backgroundColor: active ? C.accentBg : C.hover }}>
+        {lead}
+        {wide && <Box flexShrink={1}><Text color={active ? C.text : C.subtle} wrap="truncate-end">{label}</Text></Box>}
+        {wide && <Box flexGrow={1} />}
+        {right}
+        {cover(key, onPress, hotkey)}
+      </Box>
+    )
+    const railLabel = (text: string) => railWide
+      ? <Box paddingX="sm" paddingTop="sm"><Text size="caption" color={C.subtle}>{text}</Text></Box>
+      : <Box paddingTop="sm" flexDirection="row" justifyContent="center"><Text size="caption" color={C.subtle}>{text}</Text></Box>
+    const tabRow = (id: Tab, hotkey: string) => {
+      const [, label, ic, count, fresh] = TABS.find(t => t[0] === id)!
+      const active = v.tab === id && v.stack.length === 0 && (!newIssue || id === 'issues')
+      const press = () => { newIssue = null; set({ tab: id, file: null, stack: [] }) }
+      // Too narrow for names: a circle around the icon, lit when active and under the pointer.
+      if (!railWide && Svg) {
+        const color = active ? ORANGE : C.icon
+        return (
+          <Box key={`rail:tab:${id}`} position="relative" flexDirection="row" justifyContent="center" paddingY="xs" hover={{ scope: `rail-${id}` }}>
+            <Box position="relative">
+              <Svg source={badge(ICON[ic] ?? '', color, active ? C.accentBg : C.clear)} alt={label} width={32} height={32} />
+              {!active && (
+                <Box key={`rail:tab:${id}:lit`} position="absolute" top={0} left={0} display="none" hover={{ scope: `rail-${id}`, display: 'flex' }}>
+                  <Svg source={badge(ICON[ic] ?? '', color, C.hover)} alt={label} width={32} height={32} />
+                </Box>
+              )}
+              {fresh > 0 && <Box position="absolute" top={0} right={0}>{disc(fresh, accent)}</Box>}
+            </Box>
+            {cover(`tab:${id}`, press, hotkey)}
+          </Box>
+        )
+      }
+      return railRow(`tab:${id}`, icon(ic, active ? ORANGE : C.icon, 16), label,
+        fresh > 0 ? disc(fresh, accent) : railWide && count !== undefined ? <Text size="caption" color={C.subtle}>{count}</Text> : null,
+        active, press, hotkey)
+    }
+    // The sidebar, after shadcn's: the repository switcher on top, a quick "New issue",
+    // the tabs in two labelled groups, and the gh account at the bottom.
+    const rail = Svg && (
+      <Box flexDirection="column" gap="xs" flexShrink={0} width={railWide ? 20 : 7}>
+        {repo && railRow('owner', avatar(repo.owner, 18), repo.name, railWide ? icon(ownerMenu ? 'chevronUp' : 'chevronDown', C.subtle, 14) : null, ownerMenu,
+          () => { ownerMenu = !ownerMenu; redraw() })}
+        {railLabel('Repository')}
+        {tabRow('code', '1')}
+        {tabRow('commits', '2')}
+        {tabRow('releases', '3')}
+        {railLabel('Work')}
+        {tabRow('issues', '4')}
+        {tabRow('prs', '5')}
+        {me && <Box flexGrow={1} minHeight={2} />}
+        {me && railWide && (
+          <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
+            {avatar(me, 18)}
+            <Box flexShrink={1} flexDirection="column" gap={0}>
+              <Text size="caption" color={C.text} wrap="truncate-end">{me}</Text>
+              <Text size="caption" color={C.subtle}>signed in to gh</Text>
+            </Box>
+          </Box>
+        )}      </Box>
     )
 
     // Crash-report cards under an issue's conversation: one per attached log or pasted crash.
@@ -1449,8 +1743,8 @@ export const register: Register = on => {
           if (ctx && ctx !== 'loading') parsed.set(id, p)
         }
         return (
-          <Box key={`crash:${id}`} flexDirection="column" gap={0} paddingX={1} paddingY={rich ? 1 : 0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
-            <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
+          <Box key={`crash:${id}`} flexDirection="column" gap="xs" paddingX="md" paddingY="sm" borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
+            <Box flexDirection="row" columnGap="sm" alignItems="center" flexWrap="wrap">
               {icon('file', C.subtle, 14)}
               <Text size="caption" bold>{log.name}</Text>
               {p && p.modCount > 0 && <Text size="caption" color={C.subtle}>{`${p.modCount} mods`}</Text>}
@@ -1462,7 +1756,7 @@ export const register: Register = on => {
             {p?.exception && <Text mono size="caption" color={C.closed}>{p.exception}</Text>}
             {p?.frame && <Text mono size="caption" color={C.text}>{`at ${p.frame}`}</Text>}
             {p && p.mods.length > 0 && (
-              <Box flexDirection="row" columnGap={2} flexWrap="wrap">
+              <Box flexDirection="row" columnGap="md" flexWrap="wrap">
                 {p.mods.map(m => {
                   const off = m.pin !== undefined && !pinMatches(m.version, m.pin)
                   return <Text size="caption" color={off ? C.closed : C.subtle}>{`${m.id} ${m.version}${off ? ` ≠ ${m.pin}` : m.pin ? ' ✓' : ''}`}</Text>
@@ -1479,62 +1773,95 @@ export const register: Register = on => {
       return fx ? <Text size="caption" color={FIX_STATE[fx.state][1]}>{FIX_STATE[fx.state][0]}</Text> : null
     }
     // --- list rows, GitHub's issue list ---
+    // One line per item, after Linear's lists: state, number, title and labels on the left;
+    // activity, people and age on the right, in one quiet tone. No card around it.
     const row = (r: Row) => {
       const isNew = !!r.seenKey && unread.has(r.seenKey)
+      const commit = r.open.kind === 'commit'
+      const person = r.who ?? r.author
       return (
-        <Box key={`row:${r.key}`} flexDirection="row" gap={1} alignItems="flex-start" paddingX={1} paddingY={rich ? 1 : 0}
-          borderStyle="round" borderColor={C.clear} hover={rich ? { backgroundColor: C.hover } : undefined}>
-          {r.icon && icon(r.icon.name, r.icon.color)}
-          <Box flexDirection="column" flexShrink={1} flexGrow={1} gap={0}>
-            <Box flexDirection="row" columnGap={1} flexWrap="wrap" alignItems="center">
-              <Box flexShrink={1}>
-                <Markdown key={`open:${r.key}`} text={`**[${r.title.replace(/([\[\]\\*_`])/g, '\\$1')}](https://open/${r.key})**`}
-                  onLinkPress={() => push(r.open)} />
+        <Box key={`row:${r.key}`} position="relative" flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY="xs"
+          hover={rich ? { backgroundColor: C.hover } : undefined}>
+          <Box flexShrink={0}>{commit && r.who && Svg ? avatar(r.who, 18) : r.icon && icon(r.icon.name, r.icon.color, 14)}</Box>
+          {r.id && !commit && r.id !== r.title && <Box flexShrink={0}><Text mono size="caption" color={C.subtle}>{r.id}</Text></Box>}
+          <Box flexShrink={1} minWidth={0}><Text bold={isNew} color={C.text} wrap="truncate-end">{r.title}</Text></Box>
+          {r.state && !r.icon?.name.startsWith('issue') && !r.icon?.name.startsWith('pr') && <Box flexShrink={0}>{pill(r.state.text, r.state.color)}</Box>}
+          {railWide && (r.labels ?? []).slice(0, 2).map(l => <Box key={`lbl:${r.key}:${l.name}`} flexShrink={0}>{tag(l.name, l.color)}</Box>)}
+          <Box flexGrow={1} />
+          <Box flexDirection="row" columnGap="sm" alignItems="center" flexShrink={0}>
+            {r.open.kind === 'issue' && fixMark(r.open.id)}
+            {r.claude && <Text size="caption" color={ORANGE}>✳ Claude</Text>}
+            {r.plus !== undefined && <Text size="caption" color={C.open}>+{r.plus}</Text>}
+            {r.minus !== undefined && <Text size="caption" color={C.closed}>−{r.minus}</Text>}
+            {(r.messages ?? 0) > 0 && (
+              <Box flexDirection="row" gap={0} alignItems="center">
+                {icon('comment', isNew ? C.text : C.subtle, 12)}
+                <Text size="caption" bold={isNew} color={isNew ? C.text : C.subtle}>{` ${r.messages}`}</Text>
               </Box>
-              {r.state && !r.icon?.name.startsWith('issue') && !r.icon?.name.startsWith('pr') && pill(r.state.text, r.state.color)}
-              {(r.labels ?? []).map(l => tag(l.name, l.color))}
-            </Box>
-            <Box flexDirection="row" columnGap={1} flexWrap="wrap">
-              {r.id && <Text mono size="caption" color={C.subtle}>{r.id}</Text>}
-              <Text color={C.subtle} size="caption">{r.meta}</Text>
-              {r.open.kind === 'issue' && fixMark(r.open.id)}
-              {r.claude && <Text size="caption" color={ORANGE}>✳ Claude</Text>}
-              {r.plus !== undefined && <Text size="caption" color={C.open}>+{r.plus}</Text>}
-              {r.minus !== undefined && <Text size="caption" color={C.closed}>−{r.minus}</Text>}
-            </Box>
+            )}
+            {commit && r.id && <Text mono size="caption" color={C.subtle}>{r.id}</Text>}
+            {!commit && person && Svg && avatar(person, 16)}
+            {r.when ? <Text size="caption" color={C.subtle}>{ago(r.when).replace(' ago', '')}</Text> : !r.id && <Text size="caption" color={C.subtle}>{r.meta}</Text>}
+            {isNew && disc(Math.max(1, (repo?.activity[r.seenKey!] ?? 0) - (seen?.[r.seenKey!] ?? 0)))}
           </Box>
-          {(r.messages ?? 0) > 0 && (
-            <Box flexDirection="row" gap={0} alignItems="center" flexShrink={0} paddingRight={1}>
-              {icon('comment', isNew ? C.text : C.subtle, 14)}
-              <Text size="caption" bold={isNew} color={isNew ? C.text : C.subtle}>{` ${r.messages}`}</Text>
-            </Box>
-          )}
-          {isNew && disc(Math.max(1, (repo?.activity[r.seenKey!] ?? 0) - (seen?.[r.seenKey!] ?? 0)))}
+          {cover(`open:${r.key}`, () => push(r.open))}
         </Box>
       )
     }
-    const list = (rows: Row[], empty: string) => {
-      for (const r of rows.slice(0, 10)) {
-        if (r.open.kind === 'issue') prefetch(`issue|${r.open.id}`, () => issueOf($, r.open.id))
-        if (r.open.kind === 'pr') prefetch(`pr|${r.open.id}`, () => prOf($, r.open.id))
+    // Commits as GitHub groups them: a heading per day, each day its own card.
+    const byDay = (rows: Row[], empty: string) => {
+      warmRows(rows)
+      if (!rows.length) return listOf(rows, empty)
+      const days: [string, Row[]][] = []
+      for (const r of rows) {
+        const d = dayOf(r.when ?? '')
+        if (days[days.length - 1]?.[0] === d) days[days.length - 1]![1].push(r)
+        else days.push([d, [r]])
       }
+      return (
+        <Box flexDirection="column" gap="md">
+          {days.map(([d, rs]) => (
+            <Box key={`day:${d}`} flexDirection="column" gap="xs">
+              <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
+                {icon('commit', C.subtle, 14)}
+                <Text size="caption" color={C.subtle}>{d === 'Today' || d === 'Yesterday' ? d : `Commits on ${d}`}</Text>
+              </Box>
+              {listOf(rs, empty)}
+            </Box>
+          ))}
+        </Box>
+      )
+    }
+    // The first rows of a list are fetched ahead, so a click opens them at once.
+    const warmRows = (rows: Row[]) => {
+      for (const r of rows.slice(0, 15)) {
+        const id = r.open.id
+        if (r.open.kind === 'issue') prefetch(`issue|${id}`, () => issueOf($, id))
+        else if (r.open.kind === 'pr') prefetch(`pr|${id}`, () => prOf($, id))
+        else if (r.open.kind === 'commit') prefetch(`commit|${id}`, () => commitOf($, id), false)
+        else if (r.open.kind === 'release') prefetch(`release|${id}`, () => releaseOf($, id))
+      }
+    }
+    const list = (rows: Row[], empty: string) => {
+      warmRows(rows)
       return listOf(rows, empty)
     }
     const listOf = (rows: Row[], empty: string) => rows.length === 0
       ? box(<Text color={C.subtle} italic>{empty}</Text>)
       : (
-        <Box flexDirection="column" gap={0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
-          {rows.flatMap((r, i) => (i ? [rule(`rule:${r.key}`), row(r)] : [row(r)]))}
+        <Box flexDirection="column" gap={0}>
+          {rule('rule:top')}
+          {rows.flatMap(r => [row(r), rule(`rule:${r.key}`)])}
         </Box>
       )
 
     const segmented = <T extends string>(items: [T, string, string, number?][], value: T, onPick: (x: T) => void, prefix: string) => (
-      <Box flexDirection="row" columnGap={3} rowGap={1} flexWrap="wrap" paddingX={1}>
+      <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" paddingX="sm">
         {items.map(([x, label, , count]) => {
           const picked = value === x
           return (
             <Button key={`${prefix}:${x}`} plain onPress={() => onPick(x)}>
-              <Text color={picked ? C.text : C.subtle}>{`${picked ? '● ' : '○ '}${label}${count !== undefined ? `  ${count}` : ''}`}</Text>
+              <Text bold={picked} color={picked ? C.text : C.subtle}>{`${label}${count !== undefined ? `  ${count}` : ''}`}</Text>
             </Button>
           )
         })}
@@ -1542,27 +1869,18 @@ export const register: Register = on => {
     )
 
     const backBar = (label: string) => (
-      <Box flexDirection="row" gap={1} alignItems="center">
+      <Box flexDirection="row" gap="sm" alignItems="center">
         <Button key="back" plain onPress={back}><Text color={ORANGE}>{label}</Text></Button>
       </Box>
     )
 
     // A comment as GitHub draws it: a header strip, then the body.
     // A round avatar with the login's first letter, its colour fixed per login.
-    const avatar = (who: string) => {
-      const hue = [...who].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7)
-      if (!Svg) return <Text color={C.subtle}>{who.slice(0, 1).toUpperCase()}</Text>
-      void loadAvatar($, who)
-      const face = avatars.get(who)
-      if (face && face !== 'loading')
-        return <Svg alt={who} width={26} height={26} source={`<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26"><defs><clipPath id="c"><circle cx="13" cy="13" r="13"/></clipPath></defs><image href="${face}" width="26" height="26" clip-path="url(#c)"/><circle cx="13" cy="13" r="12.5" fill="none" stroke="#8b949e" stroke-opacity=".35"/></svg>`} />
-      return <Svg alt={who} width={26} height={26} source={`<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26"><circle cx="13" cy="13" r="13" fill="hsl(${hue},45%,42%)"/><text x="13" y="17.5" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif" font-size="12" font-weight="600" fill="#fff">${(who[0] ?? '?').toUpperCase()}</text></svg>`} />
-    }
     // A comment as a chat message: yours on the right in the accent, others on the left.
     // A small action: icon + label in one row, the label the button; tinted on hover.
     // Hover = the button: anything drawn outside a Button (an icon, a pill) is not lit by
     // its hover, so a small action's glyph is part of the button's own text.
-    const ACTION_GLYPH: Record<string, string> = { play: '▶', file: '≡', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺' }
+    const ACTION_GLYPH: Record<string, string> = { play: '▶', file: '≡', pencil: '✎', trash: '✕', copy: '⎘', close: '⊗', issueOpen: '↺', react: '☺' }
     const action = (key: string, ic: string, label: string, onPress: (e: any) => void, color = C.muted) => (
       <Button key={key} plain onPress={onPress}><Text size="caption" color={color}>{`${ACTION_GLYPH[ic] ?? ''} ${label}`.trim()}</Text></Button>
     )
@@ -1595,18 +1913,81 @@ export const register: Register = on => {
       }
       redraw()
     }
-    const comment = (key: string, who: string, when: string, body: string, note = 'commented', isAuthor = false, act?: Act) => {
+    async function react(post: Post, g: Reaction) {
+      const k = `${post.id}:${g.content}`
+      if (reacting.has(k)) return
+      reacting.add(k)
+      picker = ''
+      const add = !g.mine
+      // Drawn at once; taken back when GitHub refuses.
+      const apply = (given: boolean) => {
+        g.mine = given
+        g.count += given ? 1 : -1
+        g.who = given ? [me, ...g.who].filter(Boolean) : g.who.filter(w => w !== me)
+        redraw()
+      }
+      apply(add)
+      try {
+        const name = add ? 'addReaction' : 'removeReaction'
+        await run($, ['gh', 'api', 'graphql', '-f', `query=mutation($id:ID!,$content:ReactionContent!){${name}(input:{subjectId:$id,content:$content}){clientMutationId}}`,
+          '-f', `id=${post.id}`, '-f', `content=${g.content}`])
+        await refresh(post.slot)
+      } catch (err) {
+        apply(!add)
+        void $.ui.toast(`Reaction not saved: ${String((err as Error)?.message ?? err).split('\n')[0]}`)
+      }
+      reacting.delete(k)
+      redraw()
+    }
+    const reactAction = (post: Post | undefined) => post?.reacts.can
+      ? action(`react:${post.id}`, 'react', 'React', () => { picker = picker === post.id ? '' : post.id; redraw() }) : null
+    // One reaction: a pill with its count, tinted when yours; a press adds or takes back yours.
+    const reactPill = (post: Post, g: Reaction, where: 'pill' | 'pick', text: string, right = false) => (
+      <Box key={`${where}hug:${post.id}:${g.content}`} position="relative" hover={{ scope: `who-${where}-${post.id.slice(-24)}-${g.content}` }}>
+        {Svg && (where === 'pill' || g.mine) && (
+          <Box position="absolute" left={0} right={0} top={0} bottom={0} justifyContent="center" gap={0}>
+            {roundBar(`${where}bar:${post.id}:${g.content}`, [{ color: g.mine ? C.accentBg : C.surface, grow: 1, alt: g.mine ? 'your reaction' : 'reaction' }], PILL_PX)}
+          </Box>
+        )}
+        {post.reacts.can
+          ? <Button key={`${where}:${post.id}:${g.content}`} plain onPress={() => void react(post, g)}><Text size="caption" color={g.mine ? ORANGE : C.text}>{text}</Text></Button>
+          : <Text size="caption" color={g.mine ? ORANGE : C.text}>{text}</Text>}
+        {where === 'pill' && (
+          <Box key={`who:${post.id}:${g.content}`} position="absolute" bottom={1} {...(right ? { right: 0 } : { left: 0 })} display="none" paddingX="sm" backgroundColor={C.menu}
+            width={Math.min(36, reactedBy(g).length + 3)} hover={{ scope: `who-pill-${post.id.slice(-24)}-${g.content}`, display: 'flex' }}>
+            <Text size="caption" color={C.text}>{reactedBy(g)}</Text>
+          </Box>
+        )}
+      </Box>
+    )
+    const reactions = (post: Post | undefined, right = false) => {
+      if (!post) return null
+      const given = post.reacts.list.filter(g => g.count > 0)
+      return [
+        given.length > 0 && (
+          <Box key={`reacts:${post.id}`} flexDirection="row" columnGap="sm" flexWrap="wrap">
+            {given.map(g => reactPill(post, g, 'pill', `${EMOJI[g.content] ?? g.content} ${g.count}`, right))}
+          </Box>
+        ),
+        picker === post.id && post.reacts.can && (
+          <Box key={`picker:${post.id}`} flexDirection="row" columnGap={0} flexWrap="wrap">
+            {post.reacts.list.map(g => reactPill(post, g, 'pick', EMOJI[g.content] ?? g.content))}
+          </Box>
+        ),
+      ]
+    }
+    const comment = (key: string, who: string, when: string, body: string, note = 'commented', isAuthor = false, act?: Act, post?: Post) => {
       const mine = !!me && who === me
       const ek = act ? actKey(act) : ''
       if (act) acts.set(ek, act)
       const editing = act ? edits.get(ek) : undefined
       const label = note === 'commented' ? ago(when) : `${note}, ${ago(when)}`
       return (
-        <Box key={key} flexDirection="row" gap={1} alignItems="flex-start" justifyContent={mine ? 'flex-end' : 'flex-start'}
+        <Box key={key} flexDirection="row" gap="sm" alignItems="flex-start" justifyContent={mine ? 'flex-end' : 'flex-start'}
           paddingLeft={mine ? 6 : 0} paddingRight={mine ? 0 : 6}>
           {!mine && avatar(who)}
           <Box flexDirection="column" gap={0} flexShrink={1} alignItems={mine ? 'flex-end' : 'flex-start'}>
-            <Box flexDirection="row" gap={1} alignItems="center">
+            <Box flexDirection="row" gap="sm" alignItems="center">
               {!mine && <Text size="caption" bold>{who}</Text>}
               {!mine && isAuthor && <Text size="caption" color={C.subtle}>author</Text>}
               <Text size="caption" color={C.subtle}>{label}</Text>
@@ -1615,7 +1996,7 @@ export const register: Register = on => {
               ? (
                 // Edited in the chat box below; the bubble shows which message that is.
                 <Box flexDirection="column" gap={0} alignItems="flex-end">
-                  <Box paddingX={1} paddingY={rich ? 1 : 0} borderStyle="round"
+                  <Box paddingX="sm" paddingY={rich ? 1 : 0} borderStyle="round"
                     borderColor={rich ? `${accent}99` : 'promptBorder'}
                     backgroundColor={fill(mine ? C.cardMine : C.card)}>
                     {md(`md:${key}`, body)}
@@ -1624,14 +2005,16 @@ export const register: Register = on => {
                 </Box>
               )
               : (
-                <Box paddingX={1} paddingY={rich ? 1 : 0} borderStyle="round"
+                <Box paddingX="sm" paddingY={rich ? 1 : 0} borderStyle="round"
                   borderColor={rich ? C.edge : 'promptBorder'}
                   backgroundColor={fill(mine ? C.cardMine : C.card)}>
                   {md(`md:${key}`, body)}
                 </Box>
               )}
+            {reactions(post, mine)}
             {!editing && (
               <Box flexDirection="row" columnGap={0}>
+                {reactAction(post)}
                 {/* panel text cannot be selected with the mouse, so a message is copied whole */}
                 {action(`copy:${key}`, 'copy', 'Copy', press => void $.ui.copy({ text: body, surface: press.surface })
                   .then(r => $.ui.toast(r.isCopied ? 'Copied' : `Not copied: ${(r as any).reason ?? ''}`), () => $.ui.toast('Not copied')))}
@@ -1645,7 +2028,7 @@ export const register: Register = on => {
               </Box>
             )}
             {editing?.confirmDelete && (
-              <Box flexDirection="row" columnGap={2} alignItems="center">
+              <Box flexDirection="row" columnGap="md" alignItems="center">
                 <Text size="caption" color={C.subtle}>Delete this message?</Text>
                 <Button key={`deleteyes:${ek}`} variant="primary" onPress={() => void changeMessage(act!, null)}>Delete</Button>
                 {action(`deleteno:${ek}`, 'close', 'Keep', () => { edits.delete(ek); redraw() })}
@@ -1660,7 +2043,7 @@ export const register: Register = on => {
     }
     // A changed picture: before and after side by side (revs: [old, new]) instead of "binary".
     const beforeAfter = (path: string, part: string, revs: [string, string]) => (
-      <Box flexDirection="row" columnGap={2} rowGap={1} flexWrap="wrap" paddingX={1}>
+      <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" paddingX="sm">
         {(['Before', 'After'] as const).map((label, i) => {
           const rev = (i === 0 ? !/^new file mode/m.test(part) : !/^deleted file mode/m.test(part)) ? revs[i] : ''
           if (rev && repo) void loadRevPic($, rev, path, `${repo.owner}/${repo.name}`)
@@ -1681,7 +2064,7 @@ export const register: Register = on => {
     const diffFiles = (diff: string, revs?: [string, string]) => splitDiff(diff).map(([path, body, plus, minus, part]) => (
       <Box key={`diff:${path}`} flexDirection="column" gap={0}>
         {rule(`rule:diff:${path}`)}
-        <Box flexDirection="row" gap={1} alignItems="center" paddingX={1} paddingY={rich ? 1 : 0}>
+        <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY={rich ? 1 : 0}>
           {icon('file', C.subtle, 14)}
           <Box flexShrink={1}><Text mono size="caption" wrap="truncate-start">{path}</Text></Box>
           <Box flexGrow={1} />
@@ -1689,7 +2072,7 @@ export const register: Register = on => {
           <Text size="caption" color={C.closed}>−{minus}</Text>
         </Box>
         {body ? <Code source={body} format="diff" path={path} />
-          : revs && PICTURE.test(path) ? beforeAfter(path, part, revs) : <Box paddingX={1}><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
+          : revs && PICTURE.test(path) ? beforeAfter(path, part, revs) : <Box paddingX="sm"><Text color={C.subtle} size="caption">Binary or renamed file</Text></Box>}
       </Box>
     ))
     const title = (text: string, num?: string) => (
@@ -1703,7 +2086,7 @@ export const register: Register = on => {
       if (!slot) return
       const gen = repoGen
       const value = await slot.fetch().catch(() => slot.value)
-      if (gen === repoGen) slots.set(key, { value, json: JSON.stringify(value), gh: slot.gh, fetch: slot.fetch })
+      if (gen === repoGen) setSlot(key, { value, json: JSON.stringify(value), gh: slot.gh, fetch: slot.fetch })
     }
     async function send(d: Detail, toggle?: 'close' | 'reopen') {
       const k = slotKey(d)
@@ -1732,6 +2115,61 @@ export const register: Register = on => {
         setDraft(k, { busy: undefined, error: String((err as Error)?.message ?? err).split('\n')[0] })
       }
       redraw()
+    }
+    // Labels and assignees of an issue or PR, each changed in place through a picker.
+    async function propsBar(d: Detail, x: any) {
+      const k = `${d.kind}|${d.id}`
+      const noun = d.kind === 'pr' ? 'pr' : 'issue'
+      const open = propPicker.startsWith(`${k}:`) ? propPicker.slice(k.length + 1) : ''
+      const pick = (what: string) => () => { propPicker = open === what ? '' : `${k}:${what}`; redraw() }
+      const edit = async (flag: string, value: string) => {
+        try {
+          await run($, ['gh', noun, 'edit', d.id, flag, value])
+          await refresh(k)
+          for (const s of [...slots.keys()]) if (s.startsWith(d.kind === 'pr' ? 'prs|' : 'issues|')) drop(s)
+        } catch (err) {
+          void $.ui.toast(`Not changed: ${String((err as Error)?.message ?? err).split('\n')[0]}`)
+        }
+        redraw()
+      }
+      const have = new Set<string>((x.labels ?? []).map((l: any) => l.name))
+      const people = new Set<string>((x.assignees ?? []).map((a: any) => a.login))
+      const choices = open === 'labels'
+        ? await get('labels', true, () => labelsOf($)).catch(err => (err === LOADING ? null : []))
+        : open === 'assignees'
+          ? (await get('assignable', true, () => assignableOf($)).catch(err => (err === LOADING ? null : [] as string[])))?.map(n => ({ name: n, color: C.subtle }))
+          : undefined
+      return (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" columnGap="sm" rowGap="xs" flexWrap="wrap" alignItems="center">
+            {(x.labels ?? []).map((l: any) => tag(l.name, `#${l.color}`))}
+            {action(`labels:${k}`, 'pencil', have.size ? 'Labels' : 'Add labels', pick('labels'))}
+            {(x.assignees ?? []).map((a: any) => (
+              <Box key={`who:${k}:${a.login}`} flexDirection="row" gap="xs" alignItems="center">{avatar(a.login, 18)}<Text size="caption">{a.login}</Text></Box>
+            ))}
+            {action(`assignees:${k}`, 'pencil', people.size ? 'Assignees' : 'Assign', pick('assignees'))}
+          </Box>
+          {choices !== undefined && (
+            <Box flexDirection="row" columnGap="sm" rowGap="xs" flexWrap="wrap" paddingX="sm" paddingY="xs"
+              borderStyle="round" borderColor={edge} backgroundColor={fill(C.menu)}>
+              {choices === null
+                ? <Text size="caption" color={C.subtle} italic>Loading…</Text>
+                : choices.length === 0
+                  ? <Text size="caption" color={C.subtle}>{open === 'labels' ? 'This repository has no labels.' : 'Nobody can be assigned.'}</Text>
+                  : choices.map(c => {
+                    const isSet = open === 'labels' ? have.has(c.name) : people.has(c.name)
+                    const flag = open === 'labels' ? (isSet ? '--remove-label' : '--add-label') : (isSet ? '--remove-assignee' : '--add-assignee')
+                    return (
+                      <Button key={`set:${k}:${open}:${c.name}`} plain onPress={() => void edit(flag, c.name)}>
+                        <Text color={isSet ? C.text : C.subtle}>{`${isSet ? '✓' : '+'} `}</Text>
+                        <Text color={open === 'labels' ? c.color : isSet ? C.text : C.subtle}>{c.name}</Text>
+                      </Button>
+                    )
+                  })}
+            </Box>
+          )}
+        </Box>
+      )
     }
     // Close / Reopen, at the right end of an issue's or PR's header row.
     const stateAction = (d: Detail, state?: 'open' | 'closed') => {
@@ -1768,7 +2206,7 @@ export const register: Register = on => {
         senders.set(dk, save)
         return (
           <Box key={`composer:${k}`} flexDirection="column" gap={0}>
-            <Box flexDirection="row" columnGap={1} alignItems="center">
+            <Box flexDirection="row" columnGap="sm" alignItems="center">
               <Text size="caption" color={ORANGE}>✎ Editing message</Text>
               <Text size="caption" color={C.subtle}>·</Text>
               <Button key={`editcancel:${ek}`} plain onPress={stop}><Text size="caption" color={C.muted}>Cancel</Text></Button>
@@ -1813,10 +2251,10 @@ export const register: Register = on => {
       }
       return (
         <Box key={`composer:${k}`} flexDirection="column" gap={0}>
-          {dr.files.length > 0 && <Box flexDirection="row" columnGap={2} rowGap={1} flexWrap="wrap" paddingX={1}>{dr.files.map(thumb)}</Box>}
+          {dr.files.length > 0 && <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" paddingX="sm">{dr.files.map(thumb)}</Box>}
           {/* Discord-style bar: ＋ for attachments on the left, the field beside it. A field in a
               row shrinks to its placeholder, so its box gets the panel's width in cells. */}
-          <Box flexDirection="row" gap={1} alignItems="flex-start" position="relative">
+          <Box flexDirection="row" gap="sm" alignItems="flex-start" position="relative">
             {canAttach && (
               // Top-aligned with the field's own ➤, which the app draws 5 px down from its top.
               <Box key={`addwrap:${k}`} flexDirection="column" gap={0}>
@@ -1827,7 +2265,7 @@ export const register: Register = on => {
             {canAttach && dr.menu && (
               // A card above the ＋, in the panel's own look (solid, so nothing shows through).
               <Box key={`menu:${k}`} position="absolute" left={0} bottom={3} flexDirection="column" gap={0}
-                paddingX={1} paddingY={0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.menu)}>
+                paddingX="sm" paddingY={0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.menu)}>
                 {([
                   ['upload', 'Upload a file', () => void pickFiles($, k)],
                   ['clipboard', 'Paste from clipboard', () => void pasteClipboard($, k)],
@@ -1846,7 +2284,7 @@ export const register: Register = on => {
                 onSubmit={(t: string) => { setDraft(k, { text: t }); void send(d) }} />
             </Box>
           </Box>
-          <Box flexDirection="row" columnGap={2} flexWrap="wrap" alignItems="center" paddingX={0}>
+          <Box flexDirection="row" columnGap="md" flexWrap="wrap" alignItems="center" paddingX={0}>
             {dr.busy
               ? <Text size="caption" color={C.subtle} italic>{dr.busy}</Text>
               : dr.error ? <Text size="caption" color="error">{dr.error}</Text>
@@ -1858,21 +2296,21 @@ export const register: Register = on => {
 
     // --- detail views ---
     async function detailView(d: Detail) {
-      const from = v.stack.length > 1 ? 'Back' : ({ code: 'Code', commits: 'Commits', prs: 'Pull requests', issues: 'Issues', releases: 'Releases' })[v.tab]
+      const from = v.stack.length > 1 ? 'Back' : ({ code: 'Code', commits: 'Commits', prs: 'Pull requests', issues: 'Issues', releases: 'Releases', repos: 'Repositories' })[v.tab]
       if (d.kind === 'image') {
         const pic = pictures.get(d.id)
         void loadLarge($, d.id)
         const big = large.get(d.id)
         const shown = big && big !== 'loading' ? big : pic && pic !== 'loading' ? pic : null
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {backBar('← Back')}
             {Svg && shown
               ? <Svg alt="Picture, full size"
                   source={`<svg xmlns="http://www.w3.org/2000/svg" width="${shown.w}" height="${shown.h}" viewBox="0 0 ${shown.w} ${shown.h}"><defs><clipPath id="r"><rect width="${shown.w}" height="${shown.h}" rx="12"/></clipPath></defs><image href="${shown.uri}" width="${shown.w}" height="${shown.h}" clip-path="url(#r)"/></svg>`} />
               : <Text color={C.subtle} italic>Loading the picture…</Text>}
             {pic && pic !== 'loading' && (
-              <Box flexDirection="row" columnGap={2} flexWrap="wrap" alignItems="center">
+              <Box flexDirection="row" columnGap="md" flexWrap="wrap" alignItems="center">
                 <Text size="caption" color={C.subtle}>{`${pic.ow} × ${pic.oh}, ${size(pic.bytes)}${big === 'loading' ? ', sharpening…' : ''}`}</Text>
                 <Box flexGrow={1} />
                 <Button key={`original:${d.id}`} plain onPress={() => void openOriginal($, pic.file)}>Open original</Button>
@@ -1884,7 +2322,7 @@ export const register: Register = on => {
       if (d.kind === 'log') {
         const log = crashLogs.get(d.id)
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {backBar('← Back')}
             {/* shortcut: shows the first 80000 characters; the whole file goes to Claude via "Give to Claude" */}
             {log && log !== 'loading' && log.text !== undefined
@@ -1898,24 +2336,20 @@ export const register: Register = on => {
         void markSeen($, repo, `issue#${d.id}`)
         const st = ISSUE_STATE(x.state, x.stateReason)
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {backBar(`← ${from}`)}
             {title(x.title, `#${x.number}`)}
-            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
               {stateMark(st)}
               <Text size="caption" color={C.subtle}><Text bold color={C.text}>{x.author?.login}</Text> opened this {ago(x.createdAt)}{x.comments.length ? `, ${x.comments.length} ${x.comments.length === 1 ? 'reply' : 'replies'}` : ''}</Text>
               {stateAction(d, x.state === 'OPEN' ? 'open' : 'closed')}
               {fixMark(d.id)}
               {x.state === 'OPEN' && action(`fix:${d.id}`, 'play', 'Fix in a session', () => void fixIssue($, x))}
             </Box>
-            {(x.labels?.length ?? 0) > 0 && (
-              <Box flexDirection="row" gap={1} flexWrap="wrap">
-                {x.labels.map((l: any) => tag(l.name, `#${l.color}`))}
-              </Box>
-            )}
-            {comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d })}
+            {await propsBar(d, x)}
+            {comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d }, postOf(x, slotKey(d)))}
             {x.comments.map((c: any, i: number) =>
-              comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url)))}
+              comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url), postOf(c, slotKey(d))))}
             {crashCards(x)}
             {dock(d)}
           </Box>
@@ -1926,9 +2360,9 @@ export const register: Register = on => {
         void markSeen($, repo, `pr#${d.id}`)
         const st = PR_STATE(x.state, x.isDraft)
         const timeline = [
-          ...x.comments.map((c: any) => ({ who: c.author?.login, when: c.createdAt, body: c.body, note: 'commented', url: c.url })),
+          ...x.comments.map((c: any) => ({ who: c.author?.login, when: c.createdAt, body: c.body, note: 'commented', url: c.url, post: postOf(c, slotKey(d)) })),
           ...x.reviews.filter((r: any) => r.body || r.state !== 'COMMENTED').map((r: any) => ({
-            who: r.author?.login, when: r.submittedAt, body: r.body,
+            who: r.author?.login, when: r.submittedAt, body: r.body, post: postOf(r, slotKey(d)),
             note: r.state === 'APPROVED' ? 'approved these changes' : r.state === 'CHANGES_REQUESTED' ? 'requested changes' : 'reviewed',
           })),
         ].sort((a, b) => Date.parse(a.when) - Date.parse(b.when))
@@ -1943,16 +2377,16 @@ export const register: Register = on => {
           })), 'No commits.')
         } else {
           inner = [
-            comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d }),
-            ...timeline.map((t: any, i: number) => comment(`t${i}`, t.who ?? '?', t.when, t.body, t.note, t.who === x.author?.login, t.url ? commentAct(d, t.url) : undefined)),
+            comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d }, postOf(x, slotKey(d))),
+            ...timeline.map((t: any, i: number) => comment(`t${i}`, t.who ?? '?', t.when, t.body, t.note, t.who === x.author?.login, t.url ? commentAct(d, t.url) : undefined, t.post)),
             dock(d),
           ]
         }
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {backBar(`← ${from}`)}
             {title(x.title, `#${x.number}`)}
-            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
               {stateMark(st)}
               <Text size="caption" color={C.subtle}>
                 <Text bold color={C.text}>{x.author?.login}</Text> {x.state === 'MERGED' ? 'merged' : 'wants to merge'} {x.commits.length} {x.commits.length === 1 ? 'commit' : 'commits'} into{' '}
@@ -1960,12 +2394,13 @@ export const register: Register = on => {
               </Text>
               {stateAction(d, x.state === 'OPEN' ? 'open' : x.state === 'CLOSED' ? 'closed' : undefined)}
             </Box>
-            <Box flexDirection="row" gap={2}>
+            <Box flexDirection="row" gap="md">
               <Text size="caption" color={C.open}>+{x.additions}</Text>
               <Text size="caption" color={C.closed}>−{x.deletions}</Text>
               {x.reviewDecision === 'APPROVED' && <Text size="caption" color={C.open}>✓ Approved</Text>}
               {x.reviewDecision === 'CHANGES_REQUESTED' && <Text size="caption" color={C.closed}>✗ Changes requested</Text>}
             </Box>
+            {await propsBar(d, x)}
             {segmented<Sub>([
               ['conversation', 'Conversation', 'comment', timeline.length],
               ['commits', 'Commits', 'commit', x.commits.length],
@@ -1981,11 +2416,11 @@ export const register: Register = on => {
         const files = splitDiff(x.diff)
         const ask = `Explain commit ${x.sha} of the repository I am working on${repoTop ? ` (${repoTop})` : ''}: "${headline}" by ${x.who}, ${x.when}. Files: ${files.map(f => `${f[0]} +${f[2]} -${f[3]}`).join(', ')}. Read it with \`git show ${x.sha}\`, tell me what it changes and why, and anything that looks wrong. Change nothing.`
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {backBar(`← ${from}`)}
             {title(headline)}
             {rest.join('\n').trim() ? box(<Text size="footnote">{rest.join('\n').trim()}</Text>) : null}
-            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
               {icon('commit', C.subtle, 14)}
               <Text size="caption" color={C.subtle}><Text bold color={C.text}>{x.who}</Text> committed {ago(x.when)}</Text>
               <Text mono size="caption" color={C.subtle}>{x.sha.slice(0, 7)}</Text>
@@ -1999,7 +2434,7 @@ export const register: Register = on => {
             </Text>
             {diffFiles(x.diff, [x.parent, x.sha])}
             {(await get(`ccomments|${d.id}`, true, () => commitCommentsOf($, d.id)).catch(() => [] as any[])).map((c: any, i: number) =>
-              comment(`cc${i}`, c.user?.login ?? '?', c.created_at, c.body + (c.path ? `\n\n*on ${c.path}${c.line ? ` line ${c.line}` : ''}*` : ''), 'commented', false, { type: 'cc', id: String(c.id), d }))}
+              comment(`cc${i}`, c.user?.login ?? '?', c.created_at, c.body + (c.path ? `\n\n*on ${c.path}${c.line ? ` line ${c.line}` : ''}*` : ''), 'commented', false, { type: 'cc', id: String(c.id), d }, postOf(c, `ccomments|${d.id}`)))}
             {dock(d)}
           </Box>
         )
@@ -2007,26 +2442,27 @@ export const register: Register = on => {
       const x = await get(`release|${d.id}`, true, () => releaseOf($, d.id))
       x.isLatest = (await get('releases', true, () => releasesOf($)).catch(() => [] as Row[])).some(r => r.key === d.id && r.state?.text === 'Latest')
       return (
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap="sm">
           {backBar(`← ${from}`)}
-          <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+          <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
             {title(x.name || x.tagName)}
             {x.isLatest && pill('Latest', C.open)}
             {x.isPrerelease && pill('Pre-release', '#d29922')}
             {x.isDraft && pill('Draft', C.muted)}
           </Box>
-          <Box flexDirection="row" gap={1} alignItems="center">
+          <Box flexDirection="row" gap="sm" alignItems="center">
             {icon('tag', C.subtle, 14)}
             <Text mono size="caption" color={C.subtle}>{x.tagName}</Text>
             <Text size="caption" color={C.subtle}>released by <Text bold color={C.text}>{x.author?.login}</Text> {ago(x.publishedAt)}</Text>
           </Box>
           {rule('rule:notes')}
           {box(md('md:release', x.body))}
+          {box([reactions(postOf(x, slotKey(d))), <Box key="relreact" flexDirection="row">{reactAction(postOf(x, slotKey(d)))}</Box>])}
           {rule('rule:assets')}
           {box([
             <Text bold size="caption">Assets <Text color={C.subtle}>{` ${x.assets.length}`}</Text></Text>,
             ...x.assets.map((a: any) => (
-              <Box flexDirection="row" gap={1} alignItems="center">
+              <Box flexDirection="row" gap="sm" alignItems="center">
                 {icon('file', C.subtle, 14)}
                 <Box flexShrink={1}><Text mono size="caption" wrap="truncate-middle">{a.name}</Text></Box>
                 <Box flexGrow={1} />
@@ -2061,11 +2497,11 @@ export const register: Register = on => {
       const [lh = '', lfull = '', ls = '', la = '', lw = ''] = last.split('\t')
       const lastRow = last
         ? (
-          <Box flexDirection="column" gap={0} paddingX={1}>
+          <Box flexDirection="column" gap="xs" paddingX="sm">
             <Button key="lastcommit" plain onPress={() => push({ kind: 'commit', id: lfull })}>
               <Text size="caption" color={C.text} wrap="truncate-end">{ls}</Text>
             </Button>
-            <Box flexDirection="row" gap={1} alignItems="center">
+            <Box flexDirection="row" gap="sm" alignItems="center">
               {icon('commit', C.subtle, 12)}
               <Text size="caption" bold>{la}</Text>
               <Text mono size="caption" color={C.subtle}>{lh}</Text>
@@ -2075,17 +2511,17 @@ export const register: Register = on => {
         )
         : null
       const frame = (children: any) => (
-        <Box flexDirection="column" gap={1} paddingY={rich ? 1 : 0} borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
+        <Box flexDirection="column" gap="xs" paddingY="xs" borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
           {lastRow}
           {rule('rule:files')}
-          <Box flexDirection="column" gap={0} paddingX={1}>{children}</Box>
+          <Box flexDirection="column" gap="xs" paddingX="md">{children}</Box>
         </Box>
       )
       if (v.file) {
         const ext = v.file.split('.').pop() ?? ''
         const source = await get(`file|${v.file}`, false, () => fileOf($, v.file!))
         return (
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap="sm">
             {path}
             {frame(ext === 'md' ? md('md:file', source) : <Code source={source} path={v.file} language={LANG[ext] ?? ext} startLine={1} />)}
           </Box>
@@ -2095,16 +2531,16 @@ export const register: Register = on => {
       const readme = entries.find(it => !it.isDir && /^readme\.md$/i.test(it.name))
       const readmeText = readme ? await get(`file|${v.dir}${readme.name}`, false, () => fileOf($, `${v.dir}${readme.name}`)).catch(() => '') : ''
       return (
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap="sm">
           {path}
           {frame([
             v.dir
-              ? <Box key="upbox" flexDirection="row" gap={1} alignItems="center">
+              ? <Box key="upbox" flexDirection="row" gap="sm" alignItems="center">
                   <Button key="up" plain onPress={() => set({ dir: v.dir.replace(/[^/]+\/$/, '') })}><Text color={C.subtle}>▴ ..</Text></Button>
                 </Box>
               : null,
             ...entries.map(it => (
-              <Box key={`fbox:${v.dir}${it.name}`} flexDirection="row" gap={1} alignItems="center">
+              <Box key={`fbox:${v.dir}${it.name}`} flexDirection="row" gap="sm" alignItems="center">
                 <Button key={`f:${v.dir}${it.name}`} plain
                   onPress={() => it.isDir ? set({ dir: `${v.dir}${it.name}/` }) : set({ file: `${v.dir}${it.name}` })}>
                   <Text color={it.isDir ? C.folder : C.subtle}>{it.isDir ? '▸ ' : '  '}</Text>
@@ -2115,12 +2551,12 @@ export const register: Register = on => {
           ])}
           {readmeText
             ? (
-              <Box flexDirection="column" gap={1}>
+              <Box flexDirection="column" gap="sm">
                 {rule('rule:readme')}
-                <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
+                <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
                   {icon('book', C.subtle, 14)}<Text bold size="caption">{readme!.name}</Text>
                 </Box>
-                <Box paddingX={1}>{md('md:readme', readmeText)}</Box>
+                <Box paddingX="sm">{md('md:readme', readmeText)}</Box>
               </Box>
             )
             : null}
@@ -2129,18 +2565,236 @@ export const register: Register = on => {
     }
 
 
+    // --- the owner's repositories: a press moves the panel to a local clone, or clones first ---
+    const cloning = (k: string) => pending.has(`clone|${k}`)
+    async function cloneAndOpen(r: RepoItem) {
+      const dest = `${parentOf(repoTop)}/${r.name}`
+      pending.add(`clone|${r.full}`); redraw()
+      try {
+        await run($, ['gh', 'repo', 'clone', r.full, dest])
+        await follow($, dest)
+      } catch (err) {
+        void $.ui.toast(`Not cloned: ${String((err as Error)?.message ?? err).split('\n')[0]}`)
+      }
+      pending.delete(`clone|${r.full}`); redraw()
+    }
+    async function reposView() {
+      const owner = repo?.owner ?? me
+      if (!owner) throw LOADING
+      const items = await get(`repos|${owner}`, true, () => reposOf($, owner))
+      const canClone = !!repoTop && parentOf(repoTop) !== repoTop
+      const repoRow = (r: RepoItem) => {
+        const shown = !!repo && r.full.toLowerCase() === `${repo.owner}/${repo.name}`.toLowerCase()
+        const go = shown ? () => set({ tab: 'code', file: null, stack: [] }) : r.local ? () => void follow($, r.local!) : null
+        // A press anywhere on the row: open it here, else clone it next to this one, else GitHub.
+        const press: [string, () => void] | null = go ? [`repo:${r.full}:go`, go]
+          : cloning(r.full) ? null
+          : canClone ? [`clone:${r.full}`, () => void cloneAndOpen(r)]
+          : [`repo:${r.full}:web`, () => void $.ui.open({ url: r.url } as any).catch(() => {})]
+        const note = shown ? null : r.local ? 'local' : cloning(r.full) ? 'cloning…' : canClone ? 'clone & open' : 'opens GitHub'
+        return (
+          <Box key={`repo:${r.full}`} position="relative" flexDirection="row" gap="sm" alignItems="flex-start" paddingX="sm" paddingY="sm"
+            hover={rich ? { backgroundColor: C.hover } : undefined}>
+            <Box flexShrink={0} paddingTop="xs">{icon('book', shown ? ORANGE : C.subtle)}</Box>
+            <Box flexDirection="column" flexShrink={1} flexGrow={1} gap={0}>
+              <Box flexDirection="row" columnGap="sm" flexWrap="wrap" alignItems="center">
+                <Text bold color={C.text}>{r.name}</Text>
+                {shown && pill('shown', ORANGE)}
+                {r.isPrivate && pill('private', C.subtle)}
+              </Box>
+              {r.description ? <Text size="caption" color={C.subtle} wrap="truncate-end">{r.description}</Text> : null}
+              <Box flexDirection="row" columnGap="md" flexWrap="wrap" alignItems="center">
+                {r.lang ? <Text size="caption" color={C.subtle}>{r.lang}</Text> : null}
+                {r.stars > 0 && <Text size="caption" color={C.subtle}>{`★ ${r.stars}`}</Text>}
+                <Text size="caption" color={C.subtle}>{`updated ${ago(r.updated)}`}</Text>
+                {note && <Text size="caption" color={C.subtle}>{note}</Text>}
+              </Box>
+            </Box>
+            {press && cover(press[0], press[1])}
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
+            <Text bold>{`${owner}'s repositories`}</Text>
+            <Text size="caption" color={C.subtle}>{String(items.length)}</Text>
+          </Box>
+          {items.length === 0
+            ? box(<Text color={C.subtle} italic>No repositories.</Text>)
+            : (
+              <Box flexDirection="column" gap={0}>
+                {rule('rule:repos')}
+                {items.flatMap(r => [repoRow(r), rule(`rule:repo:${r.full}`)])}
+              </Box>
+            )}
+        </Box>
+      )
+    }
+
+    // --- the repository switcher: the most recent repositories, a press switches; the rest in Repos ---
+    let ownerDrop: any = null
+    if (ownerMenu && repo) {
+      const items = await get(`repos|${repo.owner}`, true, () => reposOf($, repo.owner)).catch(err => (err === LOADING ? null : [] as RepoItem[]))
+      const close = (then: () => void) => () => { ownerMenu = false; then(); redraw() }
+      const canClone = !!repoTop && parentOf(repoTop) !== repoTop
+      ownerDrop = (
+        // Under the sidebar's switcher, or under the owner's name where there is no sidebar.
+        <Box key="ownermenu" position="absolute" {...(rail ? { top: 2, left: 0 } : { top: 3, left: 4 })} width={Math.max(16, Math.min(40, cols - (rail ? 2 : 6)))} flexDirection="column" gap={0}
+          paddingX="xs" paddingY="xs" borderStyle="round" borderColor={edge} backgroundColor={fill(C.menu)}>
+          {items === null
+            ? <Box paddingX="sm"><Text size="caption" color={C.subtle} italic>Loading repositories…</Text></Box>
+            : items.slice(0, 8).map(r => {
+              const shown = r.full.toLowerCase() === `${repo.owner}/${repo.name}`.toLowerCase()
+              const go = shown ? close(() => { newIssue = null; set({ tab: 'code', file: null, stack: [] }) })
+                : r.local ? close(() => void follow($, r.local!))
+                : canClone ? close(() => void cloneAndOpen(r)) : null
+              const note = shown ? 'shown' : r.local ? 'local' : cloning(r.full) ? 'cloning…' : canClone ? 'clone' : 'on GitHub'
+              return go
+                ? railRow(`drop:${r.full}:go`, icon('book', shown ? ORANGE : C.icon, 14), r.name, <Text size="caption" color={C.subtle}>{note}</Text>, shown, go, undefined, true)
+                : <Box key={`drop:${r.full}`} paddingX="sm" paddingY="xs"><Text color={C.subtle}>{`${r.name}  ${note}`}</Text></Box>
+            })}
+          {rule('rule:ownermenu')}
+          {railRow('drop:all', icon('book', C.icon, 14), 'All repositories', <Text size="caption" color={C.subtle}>{items ? String(items.length) : ''}</Text>, false,
+            close(() => { newIssue = null; set({ tab: 'repos', file: null, stack: [] }) }), undefined, true)}
+        </Box>
+      )
+    }
+
+    // --- issues and pull requests, after Plane: filter, "mine", search, grouping, milestones ---
+    const { Input } = els as any
+    const toggle = (key: string, label: string, lit: boolean, press: () => void) => (
+      <Button key={key} plain onPress={press}><Text bold={lit} color={lit ? C.text : C.subtle}>{label}</Text></Button>
+    )
+    const groupsOf = (rs: Row[]): [string, Row[]][] => {
+      if (groupBy === 'none') return [['', rs]]
+      const m = new Map<string, Row[]>()
+      for (const r of rs) {
+        const k = groupBy === 'label' ? (r.labels?.[0]?.name ?? 'No label') : (r.state?.text ?? 'Other')
+        m.set(k, [...(m.get(k) ?? []), r])
+      }
+      return [...m]
+    }
+    const milestoneCards = async () => {
+      const ms = await get('milestones', true, () => milestonesOf($)).catch(() => [] as Milestone[])
+      if (!ms.length) return null
+      return (
+        <Box flexDirection="row" gap="sm" flexWrap="wrap">
+          {ms.slice(0, 2).map(m => {
+            const total = m.open + m.closed
+            return (
+              <Box key={`ms:${m.title}`} flexGrow={1} flexShrink={1} minWidth={20} flexDirection="column" gap="xs"
+                paddingX="md" paddingY="sm" borderStyle="round" borderColor={edge} backgroundColor={fill(C.card)}>
+                <Box flexDirection="row" gap="sm" alignItems="center">
+                  {icon('tag', C.subtle, 14)}
+                  <Box flexShrink={1}><Text bold wrap="truncate-end">{m.title}</Text></Box>
+                  <Box flexGrow={1} />
+                  {m.due && <Text size="caption" color={Date.parse(m.due) < Date.now() ? C.closed : C.subtle}>{`due ${m.due.slice(0, 10)}`}</Text>}
+                </Box>
+                {total > 0 && roundBar(`msbar:${m.title}`, [
+                  { color: C.open, grow: m.closed, alt: `${m.closed} done` },
+                  { color: C.surface, grow: m.open, alt: `${m.open} open` },
+                ].filter(s => s.grow > 0), 6)}
+                <Text size="caption" color={C.subtle}>{`${m.closed} of ${total} done`}</Text>
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+    const workList = async (kind: 'issues' | 'prs') => {
+      const f = v.filter
+      const what = kind === 'issues' ? 'issues' : 'pull requests'
+      const tools = (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" columnGap="md" rowGap="xs" flexWrap="wrap" alignItems="center" paddingX="sm">
+            {(['open', 'closed', 'all'] as Filter[]).map(x => toggle(`filter:${x}`, x[0]!.toUpperCase() + x.slice(1), f === x, () => set({ filter: x })))}
+            <Text color={C.subtle}>·</Text>
+            {me && toggle('mine', 'Mine', mineOnly, () => { mineOnly = !mineOnly; redraw() })}
+            <Button key="group" plain onPress={() => { groupBy = groupBy === 'none' ? 'label' : groupBy === 'label' ? 'status' : 'none'; redraw() }}>
+              <Text color={groupBy === 'none' ? C.subtle : C.text}>{groupBy === 'none' ? 'Group' : `Grouped by ${groupBy}`}</Text>
+            </Button>
+            {kind === 'issues' && <Box flexGrow={1} />}
+            {kind === 'issues' && <Button key="newissue" plain hotkey="n" onPress={() => { newIssue = { title: '', body: '' }; ownerMenu = false; redraw() }}>New issue</Button>}
+          </Box>
+          <Input key={`search:${kind}`} rows={1} value={query} placeholder={`Search ${what} by title or #number`}
+            onInput={(t: string) => { query = t.replace(/\n/g, ''); redraw() }} onSubmit={(t: string) => { query = t.replace(/\n/g, ''); redraw() }} />
+        </Box>
+      )
+      const rows = await get(`${kind}|${f}`, true, () => (kind === 'issues' ? issuesOf($, f) : prsOf($, f)))
+      const shown = rows.filter(r => matches(r, query, mineOnly ? me : ''))
+      const empty = rows.length ? `No ${what} match.` : kind === 'issues' ? `No issues yet.${Svg ? ' Press N to file the first one.' : ''}` : 'No pull requests yet.'
+      const groups = groupsOf(shown)
+      return (
+        <Box flexDirection="column" gap="sm">
+          {kind === 'issues' && await milestoneCards()}
+          {tools}
+          {groups.length === 1 && !groups[0]![0]
+            ? list(shown, empty)
+            : groups.map(([g, rs]) => (
+              <Box key={`group:${g}`} flexDirection="column" gap="xs">
+                <Box flexDirection="row" gap="sm" alignItems="center" paddingX="sm">
+                  <Text size="caption" color={C.subtle}>{g}</Text>
+                  <Text size="caption" color={C.subtle}>{String(rs.length)}</Text>
+                </Box>
+                {list(rs, empty)}
+              </Box>
+            ))}
+          {!shown.length && groups.length !== 1 && list([], empty)}
+        </Box>
+      )
+    }
+
+    // --- the new-issue form ---
+    const issueForm = () => {
+      const f = newIssue!
+      const create = async () => {
+        if (!f.title.trim() || f.busy) return
+        f.busy = true; f.error = undefined; redraw()
+        try {
+          const out = await run($, ['gh', 'issue', 'create', '--title', f.title.trim(), '--body-file', '-'], f.body)
+          const n = /\/issues\/(\d+)/.exec(out)?.[1]
+          newIssue = null
+          for (const k of [...slots.keys()]) if (k.startsWith('issues|')) drop(k)
+          void refresh('repo')
+          if (n) set({ tab: 'issues', file: null, stack: [{ kind: 'issue', id: n }], sub: 'conversation' })
+          else set({ tab: 'issues', file: null, stack: [] })
+        } catch (err) {
+          f.busy = false
+          f.error = String((err as Error)?.message ?? err).split('\n')[0]
+        }
+        redraw()
+      }
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Text bold>{`New issue in ${repo?.name ?? 'this repository'}`}</Text>
+          <Input key="newissue:title" rows={1} value={f.title} placeholder="Title" autoFocus
+            onInput={(t: string) => { f.title = t.replace(/\n/g, '') }} onSubmit={() => void create()} />
+          <Input key="newissue:body" rows={6} value={f.body} placeholder="Description (Markdown)"
+            onInput={(t: string) => { f.body = t }} onSubmit={(t: string) => { f.body = t; void create() }} />
+          <Box flexDirection="row" gap="sm" alignItems="center">
+            <Button key="newissue:create" variant="primary" onPress={() => void create()}>{f.busy ? 'Creating…' : 'Create issue'}</Button>
+            <Button key="newissue:cancel" onPress={() => { newIssue = null; redraw() }}>Cancel</Button>
+          </Box>
+          {f.error && <Text size="caption" color={C.closed}>{`Not created: ${f.error}`}</Text>}
+        </Box>
+      )
+    }
+
     let body
     try {
       const top = v.stack[v.stack.length - 1]
-      if (top) body = await detailView(top)
+      if (newIssue && !top) body = issueForm()
+      else if (top) body = await detailView(top)
+      else if (v.tab === 'repos') body = await reposView()
       else if (v.tab === 'code') body = await codeView()
-      else if (v.tab === 'commits') body = list(await get('commits', false, () => commitsOf($)), 'No commits.')
+      else if (v.tab === 'commits') body = byDay(await get('commits', false, () => commitsOf($)), 'No commits.')
       else if (v.tab === 'releases') body = list(await get('releases', true, () => releasesOf($)), 'No releases.')
-      else if (v.tab === 'prs') body = list(await get('prs|all', true, () => prsOf($, 'all')), 'No pull requests yet.')
-      else body = list(await get('issues|all', true, () => issuesOf($, 'all')), 'No issues yet.')
+      else if (v.tab === 'prs') body = await workList('prs')
+      else body = await workList('issues')
     } catch (err) {
       body = err === LOADING
-        ? <Box paddingX={1}><Text color={C.subtle} italic>Loading…</Text></Box>
+        ? <Box paddingX="sm"><Text color={C.subtle} italic>Loading…</Text></Box>
         : box(<Text color="error">{String((err as Error)?.message ?? err)}</Text>)
     }
 
@@ -2148,13 +2802,34 @@ export const register: Register = on => {
     else stopWatcher()
 
     return (
-      <Box flexDirection="column" gap={1} paddingX={1} paddingY={1}
-        minHeight={docked ? (((e.props as any).scroll?.bodyRows ?? 0) as number) || undefined : undefined}>
-        {header}
-        {tabs}
-        {body}
-        {docked && <Box key="dockspace" flexGrow={1} />}
-        {docked}
+      // One spacing scale throughout (step names: the desktop sizes them on its own grid):
+      // md between the panel's sections, sm inside a card and between things in a group, xs down a row.
+      <Box flexDirection="column" gap="md" paddingX="sm" paddingY="sm" position="relative"
+        // With the sidebar the panel fills its height, so the account row sits at the bottom edge.
+        // shortcut: one row less than bodyRows, as the desktop scrolled a little at the full count; measure it if the frame changes.
+        minHeight={docked || rail ? Math.max(0, (((e.props as any).scroll?.bodyRows ?? 0) as number) - 1) || undefined : undefined}>
+        {rail
+          ? (
+            // The sidebar runs the panel's full height on the left; everything else,
+            // the message box included, stays in the column to its right.
+            <Box flexDirection="row" gap="md" alignItems="stretch" flexGrow={1} position="relative">
+              {rail}
+              <Box flexDirection="column" gap="md" flexGrow={1} flexShrink={1} minWidth={0}>
+                {header}
+                <Box flexDirection="column" gap="sm">{body}</Box>
+                {docked && <Box key="dockspace" flexGrow={1} />}
+                {docked}
+              </Box>
+              {/* Last, so it is painted over everything before it. */}
+              {ownerDrop}
+            </Box>
+          )
+          : header}
+        {rail ? null : tabs}
+        {rail ? null : body}
+        {!rail && docked && <Box key="dockspace" flexGrow={1} />}
+        {rail ? null : docked}
+        {rail ? null : ownerDrop}
       </Box>
     )
   })

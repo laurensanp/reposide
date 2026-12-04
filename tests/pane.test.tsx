@@ -74,11 +74,11 @@ test('tabs draw, an issue opens inside the panel', async ($, on) => {
     expect(await seen({ type: 'Text', text: /#4/ }), 'check 6').toBeDefined()
     expect(await seen({ type: 'Text', text: /\+5/ }), 'check 7').toBeDefined()
     // Your reply on a closed PR shows in its conversation.
-    await pressWhenDrawn({ key: 'open:pr#4', link: { href: 'https://open/pr#4' } })
+    await pressWhenDrawn({ key: 'open:pr#4' })
     expect(await seen({ text: /most of it went in/ }), 'reply on a PR').toBeDefined()
     await pressWhenDrawn({ key: 'back' })
     await pressWhenDrawn({ key: 'tab:issues' })
-    await pressWhenDrawn({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+    await pressWhenDrawn({ key: 'open:issue#3' })
     expect(await seen({ type: 'Text', text: /Crash on join/ }), 'check 8').toBeDefined()
     expect(await seen({ type: 'Text', text: /opened this/ }), 'check 9').toBeDefined()
     if (surface === 'desktop') {
@@ -172,13 +172,13 @@ test('Ctrl+V with a picture lands in the open comment box', async ($, on) => {
     return undefined
   }
   await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   expect(await seen({ key: 'compose:issue|3' }), 'comment box').toBeDefined()
   release()
   expect(await seen({ key: 'unattach:issue|3:clip.png' }), 'pasted picture').toBeDefined()
   // Leave the issue and come back: the picture is still there and ✕ removes it.
   await ui.press({ key: 'back' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   expect(await seen({ key: 'unattach:issue|3:clip.png' }), 'still attached').toBeDefined()
   const r = await ui.press({ key: 'unattach:issue|3:clip.png' })
   let gone = false
@@ -186,7 +186,7 @@ test('Ctrl+V with a picture lands in the open comment box', async ($, on) => {
   expect(gone, 'removed after ✕ ' + JSON.stringify(r)).toBe(true)
   // Leave and come back once more: the watcher restarts and repeats its report.
   await ui.press({ key: 'back' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   await seen({ key: 'compose:issue|3' })
   await new Promise(r2 => setTimeout(r2, 200))
   expect(await ui.find({ key: 'unattach:issue|3:clip.png' }), 'stays removed').toBeUndefined()
@@ -225,7 +225,7 @@ test('Ctrl+V while the panel does not have the keyboard is left alone', async ($
     return undefined
   }
   await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   expect(await seen({ key: 'compose:issue|3' }), 'comment box').toBeDefined()
   release()
   for (let i = 0; i < 50 && !reported; i++) await new Promise(r => setTimeout(r, 10))
@@ -257,6 +257,103 @@ test('the panel follows the repository Claude works in', async ($, on) => {
   for (let i = 0; i < 100 && !calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/x/other'); i++) await new Promise(r => setTimeout(r, 10))
   expect(calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/x/other'), 'GitHub asked about the other repo').toBe(true)
   expect(calls.some(c => c.cwd === 'C:/x/plain'), 'a folder without a GitHub remote is not followed').toBe(false)
+  await ui.unmount()
+})
+
+test("the owner's name opens their repositories; a local clone opens in the panel", async ($, on) => {
+  const calls: { cmd: string; cwd?: string }[] = []
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} }))
+  on('clock.after', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [{ name: 'r', kind: 'dir' }, { name: 'other', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }] }))
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    calls.push({ cmd, cwd: (e as any).cwd ?? (e as any).init?.cwd })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd === 'git -C C:/w/r/src rev-parse --show-toplevel') return ok('C:/w/r\n')
+    if (cmd === 'git -C C:/w/r rev-parse --show-toplevel') return ok('C:/w/r\n')
+    if (cmd === 'git -C C:/w/other rev-parse --show-toplevel') return ok('C:/w/other\n')
+    if (cmd === 'git -C C:/w/r remote get-url origin') return ok('https://github.com/o/r.git\n')
+    if (cmd === 'git -C C:/w/other remote get-url origin') return ok('git@github.com:o/other.git\n')
+    if (cmd.startsWith('gh repo list o')) return ok(JSON.stringify([
+      { name: 'r', nameWithOwner: 'o/r', description: 'desc', primaryLanguage: { name: 'Java' }, stargazerCount: 3, updatedAt: '2026-11-17T00:00:00Z', isPrivate: false, url: 'https://github.com/o/r' },
+      { name: 'other', nameWithOwner: 'o/other', description: 'the other one', primaryLanguage: null, stargazerCount: 0, updatedAt: '2026-11-20T00:00:00Z', isPrivate: true, url: 'https://github.com/o/other' },
+      { name: 'far', nameWithOwner: 'o/far', description: '', primaryLanguage: null, stargazerCount: 0, updatedAt: '2026-10-01T00:00:00Z', isPrivate: false, url: 'https://github.com/o/far' },
+    ]))
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await $.tool.call({ tool: 'Edit', file_path: 'C:/w/r/src/a.ts', old_string: 'a', new_string: 'b' } as any)
+  for (let i = 0; i < 100 && !calls.some(c => c.cmd === 'git -C C:/w/r remote get-url origin'); i++) await new Promise(r => setTimeout(r, 10))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'owner' })
+  await ui.press({ key: 'owner' })
+  expect(await seen({ key: 'drop:o/other:go' }), 'the dropdown lists the sibling clone').toBeDefined()
+  await ui.press({ key: 'drop:all' })
+  expect(await seen({ key: 'repo:o/other:go' }), 'a sibling clone is pressable').toBeDefined()
+  expect(await seen({ key: 'clone:o/far' }), 'a repo with no clone offers Clone & open').toBeDefined()
+  expect(await ui.find({ key: 'repo:o/far:go' }), 'and is not pressable as a switch').toBeUndefined()
+  expect(await ui.find({ key: 'ownermenu' }), 'the dropdown closed').toBeUndefined()
+  await ui.press({ key: 'owner' })
+  await seen({ key: 'drop:o/other:go' })
+  await ui.press({ key: 'drop:o/other:go' })
+  for (let i = 0; i < 100 && !calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/w/other'); i++) await new Promise(r => setTimeout(r, 10))
+  expect(calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/w/other'), 'the panel moved to the other repo').toBe(true)
+  await ui.unmount()
+})
+
+test('New issue creates one; search narrows the list; labels change in place', async ($, on) => {
+  const calls: { cmd: string; stdin?: string }[] = []
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    calls.push({ cmd, stdin: (e as any).stdin ?? (e as any).init?.stdin })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd === 'gh api user -q .login') return ok('o')
+    if (cmd.startsWith('gh issue create')) return ok('https://github.com/o/r/issues/3\n')
+    if (cmd.startsWith('gh issue edit')) return ok('')
+    if (cmd.startsWith('gh label list')) return ok(JSON.stringify([{ name: 'bug', color: 'd73a4a' }, { name: 'docs', color: '0075ca' }]))
+    if (cmd.startsWith('gh api repos/{owner}/{repo}/milestones')) return ok(JSON.stringify([{ title: '1.0', open_issues: 1, closed_issues: 3, due_on: null }]))
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  // The issue list: a milestone card, then search narrows it.
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  expect(await seen({ key: 'open:issue#3' }), 'issue listed').toBeDefined()
+  expect(await seen({ type: 'Text', text: /3 of 4 done/ }), 'milestone progress').toBeDefined()
+  await ui.input({ key: 'search:issues', text: 'zzz', kind: 'change' })
+  expect(await seen({ type: 'Text', text: /No issues match/ }), 'search narrows').toBeDefined()
+  await ui.input({ key: 'search:issues', text: '#3', kind: 'change' })
+  expect(await seen({ key: 'open:issue#3' }), 'found by number').toBeDefined()
+  // New issue: title and body go to gh, then the new issue opens.
+  await ui.press({ key: 'newissue' })
+  await seen({ key: 'newissue:title' })
+  await ui.input({ key: 'newissue:title', text: 'Panel crashes', kind: 'change' })
+  await ui.input({ key: 'newissue:body', text: 'Steps here', kind: 'change' })
+  await ui.press({ key: 'newissue:create' })
+  for (let i = 0; i < 100 && !calls.some(c => c.cmd.startsWith('gh issue create')); i++) await new Promise(r => setTimeout(r, 10))
+  const made = calls.find(c => c.cmd.startsWith('gh issue create'))
+  expect(made?.cmd, 'title passed').toContain('--title Panel crashes')
+  expect(made?.stdin, 'body on stdin').toBe('Steps here')
+  expect(await seen({ type: 'Text', text: /Crash on join/ }), 'the created issue opens').toBeDefined()
+  // Labels: the picker lists the repo's labels; a press adds one.
+  await seen({ key: 'labels:issue|3' }); await ui.press({ key: 'labels:issue|3' })
+  await seen({ key: 'set:issue|3:labels:bug' }); await ui.press({ key: 'set:issue|3:labels:bug' })
+  for (let i = 0; i < 100 && !calls.some(c => c.cmd.startsWith('gh issue edit')); i++) await new Promise(r => setTimeout(r, 10))
+  expect(calls.find(c => c.cmd.startsWith('gh issue edit'))?.cmd).toBe('gh issue edit 3 --add-label bug')
   await ui.unmount()
 })
 
@@ -366,7 +463,7 @@ test('mouse buttons 4 and 5 go back and forward', { timeoutMs: 15000 }, async ($
   const press = async () => { for (let i = 0; i < 100 && !gates.length; i++) await new Promise(r => setTimeout(r, 10)); gates.shift()!() }
   expect(await seen({ key: 'f:mod' }), 'Code tab').toBeDefined()
   await ui.press({ key: 'tab:issues' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   expect(await seen({ key: 'compose:issue|3' }), 'issue open').toBeDefined()
   await press() // button 4
   expect(await seen({ key: 'open:issue#3' }), 'back in the issue list').toBeDefined()
@@ -417,7 +514,7 @@ test('Fix in a session hands Claude the issue and shows its state on the row', a
     return undefined
   }
   await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   await seen({ key: 'fix:3' }); await ui.press({ key: 'fix:3' })
   for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
   expect(asked[0]).toContain('Fix GitHub issue #3')
@@ -459,7 +556,7 @@ test('a crash report pasted in an issue shows as a card with Whole log and Give 
     return undefined
   }
   await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
-  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3', link: { href: 'https://open/issue#3' } })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
   expect(await seen({ type: 'Text', text: /NullPointerException: boom/ }), 'exception').toBeDefined()
   expect(await seen({ type: 'Text', text: /at com\.mymod\.Thing\.run/ }), 'own frame').toBeDefined()
   await ui.press({ key: 'logclaude:block:3:0-0' })
@@ -496,7 +593,7 @@ test('a changed picture in a commit shows before and after', async ($, on) => {
     return undefined
   }
   await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
-  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff' })
   expect(await seen({ type: 'Svg', alt: 'Before: icon.png' }), 'before').toBeDefined()
   expect(await seen({ type: 'Svg', alt: 'After: icon.png' }), 'after').toBeDefined()
   expect(specs.sort()).toEqual(['abc1234ff:icon.png', 'abc1234ff^:icon.png'])
@@ -527,12 +624,105 @@ test('a commit made with Claude is marked and can be asked about', async ($, on)
   }
   await seen({ key: 'tab:commits' }); await ui.press({ key: 'tab:commits' })
   expect(await seen({ type: 'Text', text: /✳ Claude/ }), 'mark on the row').toBeDefined()
-  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff', link: { href: 'https://open/abc1234ff' } })
+  await seen({ key: 'open:abc1234ff' }); await ui.press({ key: 'open:abc1234ff' })
   expect(await seen({ type: 'Text', text: /Made with Claude/ }), 'made with Claude').toBeDefined()
   await seen({ key: 'askcommit:abc1234ff' }); await ui.press({ key: 'askcommit:abc1234ff' })
   for (let i = 0; i < 100 && !asked.length; i++) await new Promise(r => setTimeout(r, 10))
   expect(asked[0]).toContain('abc1234ff')
   expect(asked[0]).toContain('a.ts +1 -1')
   expect(await ui.find({ key: 'asksession:abc1234ff' }), 'no session link').toBeFalsy()
+  await ui.unmount()
+})
+
+test('reactions show, can be given and taken back, and a refusal is undone', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', () => ({ value: undefined }) as any)
+  const heart = new Set(['ann'])
+  const sent: string[] = []
+  let refuse = false
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const out = (exitCode: number, stdout = '', stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd === 'gh api user -q .login') return out(0, 'o')
+    if (cmd.includes('mutation(')) {
+      if (refuse) return out(1, '', 'refused')
+      sent.push(cmd.replace(/^.*\{(addReaction|removeReaction)\(.*-f id=/, '$1 '))
+      cmd.includes('addReaction') ? heart.add('o') : heart.delete('o')
+      return out(0, '{}')
+    }
+    if (cmd.includes('viewerCanReact')) {
+      const group = (content: string, who: string[]) => ({ content, viewerHasReacted: who.includes('o'), reactors: { totalCount: who.length, nodes: who.map(login => ({ login })) } })
+      return out(0, JSON.stringify({ data: { nodes: [...cmd.matchAll(/ids\[\]=(\S+)/g)].map(m =>
+        ({ viewerCanReact: m[1] === 'IC_1', reactionGroups: [group('HEART', m[1] === 'IC_1' ? [...heart] : []), group('EYES', [])] })) } }))
+    }
+    if (/^gh issue view 3/.test(cmd)) return out(0, JSON.stringify({ ...ISSUE_VIEW, id: 'I_1', comments: [{ ...ISSUE_VIEW.comments[0], id: 'IC_1' }] }))
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return out(hit ? 0 : 1, hit?.[1] ?? '')
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  await seen({ key: 'open:issue#3' }); await ui.press({ key: 'open:issue#3' })
+  expect(await seen({ text: /❤️ 1/ }), 'count').toBeDefined()
+  expect(await seen({ text: /ann reacted with/ }), 'who').toBeDefined()
+  expect(await ui.find({ key: 'react:I_1' }), 'a locked post offers none').toBeUndefined()
+  await ui.press({ key: 'react:IC_1' })
+  await seen({ key: 'pick:IC_1:HEART' })
+  expect(await ui.find({ key: 'pick:IC_1:ROCKET' }), 'only what GitHub allows').toBeUndefined()
+  await ui.press({ key: 'pick:IC_1:HEART' })
+  expect(await seen({ text: /❤️ 2/ }), 'given').toBeDefined()
+  for (let i = 0; i < 50 && !sent.length; i++) await new Promise(r => setTimeout(r, 10))
+  await new Promise(r => setTimeout(r, 50))
+  await ui.press({ key: 'pill:IC_1:HEART' })
+  expect(await seen({ text: /❤️ 1/ }), 'taken back').toBeDefined()
+  await new Promise(r => setTimeout(r, 50))
+  expect(sent).toEqual(['addReaction IC_1 -f content=HEART', 'removeReaction IC_1 -f content=HEART'])
+  refuse = true
+  await ui.press({ key: 'pill:IC_1:HEART' })
+  await new Promise(r => setTimeout(r, 50))
+  expect(await seen({ text: /❤️ 1/ }), 'undone').toBeDefined()
+  await ui.unmount()
+})
+
+test('a reopened panel draws the kept answers before GitHub answers', async ($, on) => {
+  const kept = { 'issues|open': [{ key: 'issue#9', seenKey: 'issue#9', title: 'Kept issue', open: { kind: 'issue', id: '9' }, meta: '#9', id: '#9', icon: { name: 'issueOpen', color: '#3fb950' } }] }
+  // Whatever folder the test runs in, its kept answers are these; GitHub never answers.
+  on('store.get', (_, e) => ({ value: /^cache:(?!index|shared)/.test((e as any).key) ? kept : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'offline', isStdoutTruncated: false, isStderrTruncated: false } }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 50; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  await seen({ key: 'tab:issues' }); await ui.press({ key: 'tab:issues' })
+  expect(await seen({ type: 'Text', text: 'Kept issue' }), 'the kept list shows while gh fails').toBeDefined()
+  await ui.unmount()
+})
+
+test('a narrow sidebar shows its tabs as pressable circles', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 50; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  expect(await seen({ key: 'rail:tab:issues' }), 'the circle row').toBeDefined()
+  await ui.press({ key: 'tab:issues' })
+  expect(await seen({ key: 'search:issues' }), 'pressing it opens Issues').toBeDefined()
   await ui.unmount()
 })

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { nextVersion, pickModrinthSlug } from '../hooks/register'
+import { dayOf, matches, nextVersion, pickModrinthSlug } from '../hooks/register'
 
 test('the next version follows the commit messages (a heuristic)', async () => {
   expect(nextVersion('v0.5.1', ['Works with Sodium 0.9.3'])).toEqual({ version: 'v0.5.2', level: 'patch' })
@@ -69,4 +69,24 @@ test('a Modrinth project still in review shows as not public yet', async ($, on)
   expect(hit, 'not public yet').toBeDefined()
   expect(await ui.find({ type: 'Text', text: /8\.1M/ }), 'no other project\'s downloads').toBeUndefined()
   await ui.unmount()
+})
+
+test('commits are headed by their day', async () => {
+  const now = new Date(2026, 11, 4, 15)
+  expect(dayOf(new Date(2026, 11, 4, 1).toISOString(), now)).toBe('Today')
+  expect(dayOf(new Date(2026, 11, 3, 23).toISOString(), now)).toBe('Yesterday')
+  expect(dayOf(new Date(2026, 10, 28, 12).toISOString(), now)).toBe('Nov 28')
+  expect(dayOf(new Date(2025, 0, 2, 12).toISOString(), now)).toBe('Jan 2, 2025')
+  expect(dayOf('', now)).toBe('Earlier')
+})
+test('search matches title or number; Mine is author or assignee', async () => {
+  const r = { title: 'Crash on join', key: 'issue#31', author: 'y', assignees: ['o'] }
+  expect(matches(r, '', '')).toBe(true)
+  expect(matches(r, 'CRASH', '')).toBe(true)
+  expect(matches(r, '#31', '')).toBe(true)
+  expect(matches(r, '31', '')).toBe(true)
+  expect(matches(r, '#4', '')).toBe(false)
+  expect(matches(r, '', 'o'), 'assigned to me').toBe(true)
+  expect(matches(r, '', 'y'), 'opened by me').toBe(true)
+  expect(matches(r, '', 'z')).toBe(false)
 })
