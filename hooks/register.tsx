@@ -1892,7 +1892,7 @@ export const register: Register = on => {
             {r.open.kind === 'issue' && fixMark(r.open.id)}
             {r.claude && <Text size="caption" color={ORANGE}>✳ Claude</Text>}
             {r.downloads !== undefined && (
-              <Box flexDirection="row" gap={0} alignItems="center">
+              <Box flexDirection="row" gap={0} alignItems="center" justifyContent="flex-end" minWidth={4}>
                 {icon('download', C.subtle, 12)}
                 <Text size="caption" color={C.subtle}>{` ${r.downloads}`}</Text>
               </Box>
@@ -1907,7 +1907,9 @@ export const register: Register = on => {
             )}
             {commit && r.id && <Text mono size="caption" color={C.subtle}>{r.id}</Text>}
             {!commit && person && Svg && avatar(person, 16)}
-            {r.when ? <Text size="caption" color={C.subtle}>{ago(r.when).replace(' ago', '')}</Text> : !r.id && <Text size="caption" color={C.subtle}>{r.meta}</Text>}
+            {/* One width for every age, right-aligned, so the columns before it line up row to row. */}
+            {r.when ? <Box width={4} flexDirection="row" justifyContent="flex-end"><Text size="caption" color={C.subtle}>{ago(r.when).replace(' ago', '').replace('just now', 'now')}</Text></Box>
+              : !r.id && <Text size="caption" color={C.subtle}>{r.meta}</Text>}
             {isNew && disc(Math.max(1, (repo?.activity[r.seenKey!] ?? 0) - (seen?.[r.seenKey!] ?? 0)))}
           </Box>
           {cover(`open:${r.key}`, () => push(r.open))}
