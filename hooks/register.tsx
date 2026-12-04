@@ -1278,9 +1278,10 @@ export const register: Register = on => {
     await $.command.register({ name: 'push', description: 'Commit, version, push and release everything in the repository being worked on, the usual way' })
     await $.command.register({ name: 'comment', description: 'Comment on the issue, PR or commit open in the GitHub panel (paste pictures too)' })
     void run($, ['gh', 'api', 'user', '-q', '.login']).then(t => { me = t.trim(); redraw() }, () => {})
-    // A reload (or a new session) starts the panel on the Code tab, not deep in the last view.
-    await update($, view, old => ({ ...old, tab: 'code', dir: '', file: null, stack: [], sub: 'conversation' })).catch(() => {})
     const inRepo = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree']).then(r => r.exitCode === 0, () => false)
+    // A reload (or a new session) starts the panel on the Code tab, not deep in the last view;
+    // outside a repository there is no code to show, so it starts on the list of your repositories.
+    await update($, view, old => ({ ...old, tab: inRepo || repoDir ? 'code' : 'repos', dir: '', file: null, stack: [], sub: 'conversation' })).catch(() => {})
     bandShown = inRepo
     if (inRepo && !repoTop) repoTop = (await $.process.run(['git', 'rev-parse', '--show-toplevel']).catch(() => null))?.stdout.trim() ?? ''
     if (inRepo) {
