@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { dayOf, matches, nextVersion, pickModrinthSlug } from '../hooks/register'
+import { dayOf, happeningsOf, matches, nextVersion, pickModrinthSlug } from '../hooks/register'
 
 test('the next version follows the commit messages (a heuristic)', async () => {
   expect(nextVersion('v0.5.1', ['Works with Sodium 0.9.3'])).toEqual({ version: 'v0.5.2', level: 'patch' })
@@ -89,4 +89,17 @@ test('search matches title or number; Mine is author or assignee', async () => {
   expect(matches(r, '', 'o'), 'assigned to me').toBe(true)
   expect(matches(r, '', 'y'), 'opened by me').toBe(true)
   expect(matches(r, '', 'z')).toBe(false)
+})
+test('timeline events read as GitHub writes them', async () => {
+  const h = happeningsOf([
+    { event: 'labeled', actor: { login: 'o' }, created_at: '2026-11-17T00:00:00Z', label: { name: 'bug', color: 'd73a4a' } },
+    { event: 'assigned', actor: { login: 'o' }, created_at: '2026-11-17T00:01:00Z', assignee: { login: 'o' } },
+    { event: 'closed', actor: { login: 'y' }, created_at: '2026-11-17T00:02:00Z', state_reason: 'not_planned' },
+    { event: 'commented', actor: { login: 'y' }, created_at: '2026-11-17T00:03:00Z' },
+    { event: 'cross-referenced', actor: { login: 'x' }, created_at: '2026-11-17T00:04:00Z', source: { issue: { number: 4, pull_request: {} } } },
+  ])
+  expect(h.map(x => `${x.who} ${x.text}`)).toEqual([
+    'o added the label', 'o self-assigned this', 'y closed this as not planned', 'x mentioned this in PR #4',
+  ])
+  expect(h[0]!.label).toEqual({ name: 'bug', color: '#d73a4a' })
 })

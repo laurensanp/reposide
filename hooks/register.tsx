@@ -62,6 +62,7 @@ const ICON: Record<string, string> = {
   chevronUp: '<path d="M4 10l4-4 4 4"/>',
   star: '<path d="M8 1.75l1.9 3.85 4.25.62-3.08 3 .73 4.23L8 11.46l-3.8 2 .73-4.23-3.08-3 4.25-.62z"/>',
   fork: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="12" cy="3.5" r="1.6"/><circle cx="8" cy="12.5" r="1.6"/><path d="M4 5.1v1.15c0 1.1.9 2 2 2h4c1.1 0 2-.9 2-2V5.1M8 8.25v2.65"/>',
+  person: '<circle cx="8" cy="5" r="2.75"/><path d="M2.75 14c.5-2.75 2.6-4.25 5.25-4.25s4.75 1.5 5.25 4.25"/>',
   download: '<path d="M8 2v8M4.5 6.75L8 10.25l3.5-3.5M2.75 13.25h10.5"/>',
   close: '<circle cx="8" cy="8" r="6.25"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/>',
 }
@@ -378,6 +379,47 @@ export const reactedBy = (g: Reaction) => {
   const more = g.count - names.length
   return `${names.join(', ')}${more > 0 ? `${names.length ? ' and ' : ''}${more} more` : ''} reacted with ${EMOJI[g.content] ?? g.content}`
 }
+
+// What happened to an issue or PR besides its comments, as GitHub's timeline shows it:
+// labels, assignees, closing, renames, mentions. One line each, merged in by time.
+type Happening = { when: string; who: string; text: string; icon: string; color: string; label?: { name: string; color: string } }
+export function happeningsOf(items: any[]): Happening[] {
+  const out: Happening[] = []
+  for (const t of items) {
+    const who = t.actor?.login ?? t.user?.login ?? '?'
+    const when = t.created_at ?? t.submitted_at ?? ''
+    const add = (text: string, icon: string, color: string = C.muted, label?: Happening['label']) => out.push({ when, who, text, icon, color, label })
+    switch (t.event) {
+      case 'labeled': add('added the label', 'tag', C.muted, { name: t.label?.name ?? '', color: `#${t.label?.color ?? '8b949e'}` }); break
+      case 'unlabeled': add('removed the label', 'tag', C.muted, { name: t.label?.name ?? '', color: `#${t.label?.color ?? '8b949e'}` }); break
+      case 'assigned': add(t.assignee?.login === who ? 'self-assigned this' : `assigned ${t.assignee?.login ?? 'someone'}`, 'person'); break
+      case 'unassigned': add(t.assignee?.login === who ? 'removed their assignment' : `unassigned ${t.assignee?.login ?? 'someone'}`, 'person'); break
+      case 'closed': add(t.state_reason === 'not_planned' ? 'closed this as not planned' : 'closed this', 'issueClosed', C.done); break
+      case 'reopened': add('reopened this', 'issueOpen', C.open); break
+      case 'renamed': add(`changed the title from "${t.rename?.from ?? ''}" to "${t.rename?.to ?? ''}"`, 'pencil'); break
+      case 'milestoned': add(`added this to the ${t.milestone?.title ?? ''} milestone`, 'tag'); break
+      case 'demilestoned': add(`removed this from the ${t.milestone?.title ?? ''} milestone`, 'tag'); break
+      case 'referenced': if (t.commit_id) add(`referenced this in commit ${String(t.commit_id).slice(0, 7)}`, 'commit'); break
+      case 'cross-referenced': if (t.source?.issue) add(`mentioned this in ${t.source.issue.pull_request ? 'PR' : 'issue'} #${t.source.issue.number}`, 'comment'); break
+      case 'merged': add(`merged commit ${String(t.commit_id ?? '').slice(0, 7)}`, 'prMerged', C.merged); break
+      case 'head_ref_deleted': add('deleted the branch', 'pr'); break
+      case 'head_ref_restored': add('restored the branch', 'pr'); break
+      case 'review_requested': add(`requested a review from ${t.requested_reviewer?.login ?? t.requested_team?.name ?? 'someone'}`, 'person'); break
+      case 'review_request_removed': add(`removed the review request for ${t.requested_reviewer?.login ?? t.requested_team?.name ?? 'someone'}`, 'person'); break
+      case 'convert_to_draft': add('marked this as a draft', 'pr'); break
+      case 'ready_for_review': add('marked this as ready for review', 'pr', C.open); break
+      case 'locked': add('locked the conversation', 'close'); break
+      case 'unlocked': add('unlocked the conversation', 'close'); break
+      case 'pinned': add('pinned this', 'tag'); break
+      case 'unpinned': add('unpinned this', 'tag'); break
+      case 'transferred': add('transferred this', 'issueOpen'); break
+    }
+  }
+  return out.filter(h => h.when)
+}
+// shortcut: the first 100 timeline items only; page through them if long threads need it.
+const happeningsFor = async ($: EngineInterface, n: string) =>
+  happeningsOf(await json($, ['gh', 'api', `repos/{owner}/{repo}/issues/${n}/timeline?per_page=100`]))
 
 const issueOf = async ($: EngineInterface, n: string) => {
   const x = await json($, ['gh', 'issue', 'view', n, '--json', 'id,number,title,state,stateReason,author,body,comments,labels,createdAt,assignees'])
@@ -1054,7 +1096,7 @@ async function follow($: EngineInterface, dir: string) {
 
 // --- kept answers: what the panel showed last time, per repository, in $.store ---
 // A reopened panel draws them at once and fetches fresh ones behind them.
-const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\|)/
+const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\||events\|)/
 const KEEP_MAX = 200_000 // one answer's JSON; a bigger one (a huge diff) is only fetched
 let kept: Record<string, unknown> = {} // this repository's
 let keptShared: Record<string, unknown> = {} // the repository lists, the same in every repository
@@ -1976,6 +2018,15 @@ export const register: Register = on => {
         ),
       ]
     }
+    // A label, an assignee, a close: one quiet line between the comments.
+    const happening = (key: string, h: Happening) => (
+      <Box key={`ev:${key}`} flexDirection="row" columnGap="sm" rowGap="xs" alignItems="center" paddingX="sm" flexWrap="wrap">
+        {icon(h.icon, h.color, 14)}
+        <Text size="caption" color={C.subtle}><Text bold color={C.text}>{h.who}</Text>{` ${h.text}`}</Text>
+        {h.label && tag(h.label.name, h.label.color)}
+        <Text size="caption" color={C.subtle}>{ago(h.when)}</Text>
+      </Box>
+    )
     const comment = (key: string, who: string, when: string, body: string, note = 'commented', isAuthor = false, act?: Act, post?: Post) => {
       const mine = !!me && who === me
       const ek = act ? actKey(act) : ''
@@ -2085,8 +2136,10 @@ export const register: Register = on => {
       const slot = slots.get(key)
       if (!slot) return
       const gen = repoGen
-      const value = await slot.fetch().catch(() => slot.value)
-      if (gen === repoGen) setSlot(key, { value, json: JSON.stringify(value), gh: slot.gh, fetch: slot.fetch })
+      let failed = false
+      const value = await slot.fetch().catch(() => { failed = true })
+      // A failed fetch keeps the slot as it was, a value or the error it already held.
+      if (gen === repoGen && !failed) setSlot(key, { value, json: JSON.stringify(value), gh: slot.gh, fetch: slot.fetch })
     }
     async function send(d: Detail, toggle?: 'close' | 'reopen') {
       const k = slotKey(d)
@@ -2105,6 +2158,7 @@ export const register: Register = on => {
             await run($, ['gh', noun, 'comment', d.id, '--body-file', '-', ...dr.files.flatMap(f => ['--attach', f])], dr.text)
           if (toggle) await run($, ['gh', noun, toggle, d.id])
           await refresh(k)
+          await refresh(`events|${d.id}`)
           await refresh(`${noun === 'pr' ? 'prs' : 'issues'}|all`)
           await refresh('repo')
           await markSeen($, repo, `${noun}#${d.id}`)
@@ -2126,6 +2180,7 @@ export const register: Register = on => {
         try {
           await run($, ['gh', noun, 'edit', d.id, flag, value])
           await refresh(k)
+          await refresh(`events|${d.id}`)
           for (const s of [...slots.keys()]) if (s.startsWith(d.kind === 'pr' ? 'prs|' : 'issues|')) drop(s)
         } catch (err) {
           void $.ui.toast(`Not changed: ${String((err as Error)?.message ?? err).split('\n')[0]}`)
@@ -2348,8 +2403,12 @@ export const register: Register = on => {
             </Box>
             {await propsBar(d, x)}
             {comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d }, postOf(x, slotKey(d)))}
-            {x.comments.map((c: any, i: number) =>
-              comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url), postOf(c, slotKey(d))))}
+            {[
+              ...x.comments.map((c: any, i: number) => ({ when: c.createdAt, el: () =>
+                comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url), postOf(c, slotKey(d))) })),
+              ...(await get(`events|${d.id}`, true, () => happeningsFor($, d.id)).catch(() => [] as Happening[]))
+                .map((h, i) => ({ when: h.when, el: () => happening(`${d.id}:${i}`, h) })),
+            ].sort((a, b) => Date.parse(a.when) - Date.parse(b.when)).map(t => t.el())}
             {crashCards(x)}
             {dock(d)}
           </Box>
@@ -2365,7 +2424,8 @@ export const register: Register = on => {
             who: r.author?.login, when: r.submittedAt, body: r.body, post: postOf(r, slotKey(d)),
             note: r.state === 'APPROVED' ? 'approved these changes' : r.state === 'CHANGES_REQUESTED' ? 'requested changes' : 'reviewed',
           })),
-        ].sort((a, b) => Date.parse(a.when) - Date.parse(b.when))
+          ...(await get(`events|${d.id}`, true, () => happeningsFor($, d.id)).catch(() => [] as Happening[])).map(h => ({ when: h.when, happening: h })),
+        ].sort((a: any, b: any) => Date.parse(a.when) - Date.parse(b.when))
         let inner
         if (v.sub === 'files') {
           const diff = await get(`prdiff|${d.id}`, true, () => prDiffOf($, d.id))
@@ -2378,7 +2438,8 @@ export const register: Register = on => {
         } else {
           inner = [
             comment('body', x.author?.login ?? '?', x.createdAt, x.body, 'opened', true, { type: 'body', d }, postOf(x, slotKey(d))),
-            ...timeline.map((t: any, i: number) => comment(`t${i}`, t.who ?? '?', t.when, t.body, t.note, t.who === x.author?.login, t.url ? commentAct(d, t.url) : undefined, t.post)),
+            ...timeline.map((t: any, i: number) => t.happening ? happening(`pr${d.id}:${i}`, t.happening)
+              : comment(`t${i}`, t.who ?? '?', t.when, t.body, t.note, t.who === x.author?.login, t.url ? commentAct(d, t.url) : undefined, t.post)),
             dock(d),
           ]
         }

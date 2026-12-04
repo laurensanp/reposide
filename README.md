@@ -49,6 +49,7 @@ Paste this into Claude Code:
 - **Labels and assignees**: on an open issue or PR, **Labels** and **Assign** open a picker; a press adds or removes one.
 - **Keys** while the panel has focus: 1 to 5 for the tabs, N for a new issue on the Issues tab.
 - **Open anything**: click an issue, PR, commit or release to read it in the panel. Click a picture to see it large.
+- **What happened**: between the comments, one line each for labels added or removed, assignees, closing and reopening, renames, milestones and mentions elsewhere, as on GitHub.
 - **Comment**: type in the box at the bottom. Enter sends, Ctrl+Enter (or Shift+Enter) starts a new line.
 - **React**: reactions show under issues, PRs, comments, reviews, commit comments and releases, with the count; hover to see who. **React** under a message opens GitHub's reactions; press one you gave (tinted) to take it back.
 - **Attach**: Ctrl+V a copied picture or file, or use **+** (Upload a file, Paste from clipboard).
