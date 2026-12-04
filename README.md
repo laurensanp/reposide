@@ -67,7 +67,7 @@ Paste this into Claude Code:
 
 ## What runs in the background
 
-The panel talks to GitHub through your own `gh` and `git`. The release radar is the one exception: when the README, CLAUDE.md or fabric.mod.json names a Modrinth project, it asks Modrinth's public API for that project's status and downloads (no login, at most every 30 minutes). It sends nothing anywhere else and stores only which items you have already seen (in Claude Code's own plugin storage).
+The panel talks to GitHub through your own `gh` and `git`. The release radar is the one exception: when the README, CLAUDE.md or fabric.mod.json names a Modrinth project, it asks Modrinth's public API for that project's status and downloads (no login, at most every 30 minutes). It sends nothing anywhere else. In Claude Code's own plugin storage it keeps which items you have already seen and the last answers for your eight most recent repositories, so a reopened panel shows them at once.
 
 On Windows it starts small PowerShell scripts. All of them are in [`hooks/register.tsx`](hooks/register.tsx), readable as plain text:
 
