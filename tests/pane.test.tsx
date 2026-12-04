@@ -26,6 +26,7 @@ const OUT: [RegExp, string][] = [
   [/^gh pr list/, JSON.stringify([PR])],
   [/^gh issue list/, JSON.stringify([ISSUE])],
   [/^gh issue view 3/, JSON.stringify(ISSUE_VIEW)],
+  [/^gh api repos\/\{owner\}\/\{repo\}\/issues\/3\/timeline/, JSON.stringify([{ event: 'labeled', actor: { login: 'o' }, created_at: '2026-11-16T12:00:00Z', label: { name: 'bug', color: 'd73a4a' } }])],
   [/^gh pr view 4/, JSON.stringify({ ...PR, state: 'CLOSED', body: 'Interop fixes', createdAt: '2026-11-16T00:00:00Z', reviews: [], files: [], commits: [], baseRefName: 'main', headRefName: 'fix', isCrossRepository: true, headRepositoryOwner: { login: 'x' },
     comments: [{ author: { login: 'o' }, body: 'Thanks, most of it went in', createdAt: '2026-11-22T15:31:20Z', url: 'https://github.com/o/r/pull/4#issuecomment-888' }] })],
   [/^git log/, ['abc1234', 'abc1234ff', '2026-11-17T00:00:00Z', 'me', '', 'VIRIS 0.5.0'].join('\t')],
@@ -81,6 +82,7 @@ test('tabs draw, an issue opens inside the panel', async ($, on) => {
     await pressWhenDrawn({ key: 'open:issue#3' })
     expect(await seen({ type: 'Text', text: /Crash on join/ }), 'check 8').toBeDefined()
     expect(await seen({ type: 'Text', text: /opened this/ }), 'check 9').toBeDefined()
+    expect(await seen({ type: 'Text', text: /added/ }), 'a label event').toBeDefined()
     if (surface === 'desktop') {
       // Writing a comment sends it through gh with the text on stdin, then the box empties.
       await seen({ key: 'compose:issue|3' })

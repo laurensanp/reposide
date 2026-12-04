@@ -415,7 +415,7 @@ export function happeningsOf(items: any[]): Happening[] {
       case 'transferred': add('transferred this', 'issueOpen'); break
     }
   }
-  return out.filter(h => h.when)
+  return out.filter(ev => ev.when)
 }
 // shortcut: the first 100 timeline items only; page through them if long threads need it.
 const happeningsFor = async ($: EngineInterface, n: string) =>
@@ -2019,12 +2019,13 @@ export const register: Register = on => {
       ]
     }
     // A label, an assignee, a close: one quiet line between the comments.
-    const happening = (key: string, h: Happening) => (
+    // Not `h`: that name is the JSX factory.
+    const happening = (key: string, ev: Happening) => (
       <Box key={`ev:${key}`} flexDirection="row" columnGap="sm" rowGap="xs" alignItems="center" paddingX="sm" flexWrap="wrap">
-        {icon(h.icon, h.color, 14)}
-        <Text size="caption" color={C.subtle}><Text bold color={C.text}>{h.who}</Text>{` ${h.text}`}</Text>
-        {h.label && tag(h.label.name, h.label.color)}
-        <Text size="caption" color={C.subtle}>{ago(h.when)}</Text>
+        {icon(ev.icon, ev.color, 14)}
+        <Text size="caption" color={C.subtle}><Text bold color={C.text}>{ev.who}</Text>{` ${ev.text}`}</Text>
+        {ev.label && tag(ev.label.name, ev.label.color)}
+        <Text size="caption" color={C.subtle}>{ago(ev.when)}</Text>
       </Box>
     )
     const comment = (key: string, who: string, when: string, body: string, note = 'commented', isAuthor = false, act?: Act, post?: Post) => {
@@ -2407,7 +2408,7 @@ export const register: Register = on => {
               ...x.comments.map((c: any, i: number) => ({ when: c.createdAt, el: () =>
                 comment(`c${i}`, c.author?.login ?? '?', c.createdAt, c.body, 'commented', c.author?.login === x.author?.login, commentAct(d, c.url), postOf(c, slotKey(d))) })),
               ...(await get(`events|${d.id}`, true, () => happeningsFor($, d.id)).catch(() => [] as Happening[]))
-                .map((h, i) => ({ when: h.when, el: () => happening(`${d.id}:${i}`, h) })),
+                .map((ev, i) => ({ when: ev.when, el: () => happening(`${d.id}:${i}`, ev) })),
             ].sort((a, b) => Date.parse(a.when) - Date.parse(b.when)).map(t => t.el())}
             {crashCards(x)}
             {dock(d)}
@@ -2424,7 +2425,7 @@ export const register: Register = on => {
             who: r.author?.login, when: r.submittedAt, body: r.body, post: postOf(r, slotKey(d)),
             note: r.state === 'APPROVED' ? 'approved these changes' : r.state === 'CHANGES_REQUESTED' ? 'requested changes' : 'reviewed',
           })),
-          ...(await get(`events|${d.id}`, true, () => happeningsFor($, d.id)).catch(() => [] as Happening[])).map(h => ({ when: h.when, happening: h })),
+          ...(await get(`events|${d.id}`, true, () => happeningsFor($, d.id)).catch(() => [] as Happening[])).map(ev => ({ when: ev.when, happening: ev })),
         ].sort((a: any, b: any) => Date.parse(a.when) - Date.parse(b.when))
         let inner
         if (v.sub === 'files') {
