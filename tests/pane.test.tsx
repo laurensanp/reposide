@@ -27,6 +27,9 @@ const OUT: [RegExp, string][] = [
   [/^gh issue list/, JSON.stringify([ISSUE])],
   [/^gh issue view 3/, JSON.stringify(ISSUE_VIEW)],
   [/stargazers/, JSON.stringify([{ starred_at: '2026-11-10T00:00:00Z', user: { login: 'alice', html_url: 'https://github.com/alice' } }])],
+  [/-q \.default_branch/, 'main'],
+  [/\/compare\/main\.\.\.bob:r:main/, JSON.stringify({ ahead_by: 1, behind_by: 3, commits: [{ sha: 'f00dbeef00', html_url: 'https://github.com/bob/r/commit/f00dbeef00', author: { login: 'bob' }, commit: { message: 'Faster chunk upload\n\nbody', author: { date: '2026-11-13T00:00:00Z' } } }],
+    files: [{ filename: 'src/Upload.java', patch: '@@ -1 +1 @@\n-old\n+new' }] })],
   [/\/forks\?/, JSON.stringify([{ full_name: 'bob/r', owner: { login: 'bob' }, html_url: 'https://github.com/bob/r', stargazers_count: 2, created_at: '2026-11-12T00:00:00Z' }])],
   [/^gh api repos\/\{owner\}\/\{repo\}\/issues\/3\/timeline/, JSON.stringify([{ event: 'labeled', actor: { login: 'o' }, created_at: '2026-11-16T12:00:00Z', label: { name: 'bug', color: 'd73a4a' } }])],
   [/^gh pr view 4/, JSON.stringify({ ...PR, state: 'CLOSED', body: 'Interop fixes', createdAt: '2026-11-16T00:00:00Z', reviews: [], files: [], commits: [], baseRefName: 'main', headRefName: 'fix', isCrossRepository: true, headRepositoryOwner: { login: 'x' },
@@ -79,6 +82,11 @@ test('tabs draw, an issue opens inside the panel', async ($, on) => {
     await pressWhenDrawn({ key: 'back' })
     await pressWhenDrawn({ key: 'fact:forks' })
     expect(await seen({ type: 'Text', text: /bob\/r/ }), 'a fork').toBeDefined()
+    await pressWhenDrawn({ key: 'who:https://github.com/bob/r' })
+    expect(await seen({ type: 'Text', text: /1 ahead/ }), 'fork compare').toBeDefined()
+    expect(await seen({ type: 'Text', text: /Faster chunk upload/ }), 'fork commit').toBeDefined()
+    expect(await seen({ type: 'Text', text: /src\/Upload\.java/ }), 'fork file').toBeDefined()
+    await pressWhenDrawn({ key: 'back' })
     await pressWhenDrawn({ key: 'back' })
     await pressWhenDrawn({ key: 'tab:prs' })
     expect(await seen({ type: 'Text', text: /#4/ }), 'check 6').toBeDefined()

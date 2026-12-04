@@ -268,7 +268,7 @@ async function loadModrinth($: EngineInterface) {
 }
 
 // Who starred the repository and who forked it: a person, a line, a link to GitHub.
-type Person = { who: string; title: string; meta: string; when?: string; url: string }
+type Person = { who: string; title: string; meta: string; when?: string; url: string; open?: Detail }
 // shortcut: the first 100 stargazers and the 100 newest forks; page on when a repository has more.
 async function starsOf($: EngineInterface): Promise<Person[]> {
   const list = await json($, ['gh', 'api', '-H', 'Accept: application/vnd.github.star+json', 'repos/{owner}/{repo}/stargazers?per_page=100'])
@@ -279,7 +279,25 @@ async function forksOf($: EngineInterface): Promise<Person[]> {
   return list.map((f: any) => ({
     who: f.owner?.login ?? '?', title: f.full_name ?? '?', url: f.html_url ?? '',
     meta: f.stargazers_count ? `★ ${f.stargazers_count}` : '', when: f.created_at,
+    open: { kind: 'fork', id: `${f.full_name}:${f.default_branch ?? 'main'}` },
   }))
+}
+// A fork against this repository: its default branch compared with ours, as GitHub's compare page.
+async function forkOf($: EngineInterface, id: string) {
+  const [full = '', branch = 'main'] = id.split(':')
+  const [owner = '', name = ''] = full.split('/')
+  const base = (await run($, ['gh', 'api', 'repos/{owner}/{repo}', '-q', '.default_branch'])).trim() || 'main'
+  const x = await json($, ['gh', 'api', `repos/{owner}/{repo}/compare/${base}...${owner}:${name}:${branch}`])
+  return {
+    full, branch, base, url: `https://github.com/${full}`,
+    ahead: x.ahead_by ?? 0, behind: x.behind_by ?? 0,
+    commits: (x.commits ?? []).slice().reverse().map((c: any) => ({
+      sha: c.sha as string, headline: String(c.commit?.message ?? '').split('\n')[0]!, url: c.html_url as string,
+      who: c.author?.login ?? c.commit?.author?.name ?? '?', when: c.commit?.author?.date as string,
+    })),
+    // The files as one unified diff, so the commit view's diff drawing reads them.
+    diff: (x.files ?? []).map((f: any) => `diff --git a/${f.filename} b/${f.filename}\n${f.patch ? `${f.patch}\n` : ''}`).join(''),
+  }
 }
 async function releasesOf($: EngineInterface): Promise<Row[]> {
   const list = await json($, ['gh', 'release', 'list', '-L', '30', '--json', 'tagName,name,publishedAt,isLatest,isDraft,isPrerelease'])
@@ -1110,7 +1128,7 @@ async function follow($: EngineInterface, dir: string) {
 
 // --- kept answers: what the panel showed last time, per repository, in $.store ---
 // A reopened panel draws them at once and fetches fresh ones behind them.
-const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\||events\||stars\||forks\|)/
+const KEEP = /^(repo|commits|releases|milestones|issues\||prs\||tree\||last\||since\||issue\||pr\||release\||repos\||events\||stars\||forks\||fork\|)/
 const KEEP_MAX = 200_000 // one answer's JSON; a bigger one (a huge diff) is only fetched
 let kept: Record<string, unknown> = {} // this repository's
 let keptShared: Record<string, unknown> = {} // the repository lists, the same in every repository
@@ -2395,12 +2413,70 @@ export const register: Register = on => {
                         {p.meta && <Text size="caption" color={C.subtle}>{p.meta}</Text>}
                         {p.when && <Text size="caption" color={C.subtle}>{ago(p.when)}</Text>}
                       </Box>
-                      {cover(`who:${p.url}`, () => void $.ui.open({ url: p.url } as any).catch(() => {}))}
+                      {cover(`who:${p.url}`, () => p.open ? push(p.open) : void $.ui.open({ url: p.url } as any).catch(() => {}))}
                     </Box>,
                     rule(`rule:${p.url}`),
                   ])}
                 </Box>
               )}
+          </Box>
+        )
+      }
+      if (d.kind === 'fork') {
+        const x = await get(`fork|${d.id}`, true, () => forkOf($, d.id))
+        const files = splitDiff(x.diff)
+        const web = () => void $.ui.open({ url: `${x.url}/compare/${x.branch}` } as any).catch(() => {})
+        const heading = (text: string, n: number) => (
+          <Box paddingX="sm"><Text bold size="caption">{text}<Text color={C.subtle}>{` ${n}`}</Text></Text></Box>
+        )
+        return (
+          <Box flexDirection="column" gap="sm">
+            {backBar('← Forks')}
+            <Box flexDirection="row" gap="sm" alignItems="center">
+              {avatar(x.full.split('/')[0] ?? '?', 22)}
+              {title(x.full)}
+            </Box>
+            <Box flexDirection="row" columnGap="md" rowGap="xs" alignItems="center" flexWrap="wrap">
+              <Box flexDirection="row" gap="xs" alignItems="center">
+                {icon('fork', C.subtle, 14)}
+                <Text mono size="caption" color={C.subtle}>{x.branch}</Text>
+              </Box>
+              <Text size="caption" color={C.subtle}>
+                <Text bold color={x.ahead ? C.open : C.text}>{`${x.ahead} ahead`}</Text>{' · '}
+                <Text bold color={x.behind ? C.closed : C.text}>{`${x.behind} behind`}</Text>{` ${repo?.owner ?? ''}:${x.base}`}
+              </Text>
+              <Box flexGrow={1} />
+              {action(`forkweb:${d.id}`, 'file', 'Open on GitHub', web)}
+            </Box>
+            {x.ahead === 0
+              ? box(<Text color={C.subtle} italic>{x.behind ? 'Nothing of its own: this fork only lacks newer commits.' : 'Identical to this repository.'}</Text>)
+              : [
+                  heading('Commits', x.ahead),
+                  <Box key="forkcommits" flexDirection="column" gap={0}>
+                    {rule('rule:forkc:top')}
+                    {x.commits.flatMap((c: any) => [
+                      <Box key={`fc:${c.sha}`} position="relative" flexDirection="row" gap="sm" alignItems="center" paddingX="sm" paddingY="xs"
+                        hover={rich ? { backgroundColor: C.hover } : undefined}>
+                        <Box flexShrink={0}>{avatar(c.who, 16)}</Box>
+                        <Box flexShrink={1} minWidth={0}><Text color={C.text} wrap="truncate-end">{c.headline}</Text></Box>
+                        <Box flexGrow={1} />
+                        <Box flexDirection="row" columnGap="sm" alignItems="center" flexShrink={0}>
+                          <Text mono size="caption" color={C.subtle}>{c.sha.slice(0, 7)}</Text>
+                          {c.when && <Text size="caption" color={C.subtle}>{ago(c.when).replace(' ago', '')}</Text>}
+                        </Box>
+                        {cover(`fc:${c.sha}`, () => void $.ui.open({ url: c.url } as any).catch(() => {}))}
+                      </Box>,
+                      rule(`rule:fc:${c.sha}`),
+                    ])}
+                  </Box>,
+                  heading('Files changed', files.length),
+                  <Box key="forkfiles" paddingX="sm">
+                    <Text size="caption" color={C.subtle}>
+                      <Text color={C.open}>+{files.reduce((a, f) => a + f[2], 0)}</Text> <Text color={C.closed}>−{files.reduce((a, f) => a + f[3], 0)}</Text>
+                    </Text>
+                  </Box>,
+                  ...diffFiles(x.diff),
+                ]}
           </Box>
         )
       }
