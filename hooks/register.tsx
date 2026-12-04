@@ -7,7 +7,7 @@ const PANE = 'reposide'
 const TICK_MS = 2000 // git is polled every tick, GitHub every GH_EVERY ticks
 const GH_EVERY = 8
 const view = atom({ plugin: 'reposide', key: 'view' } as const, {
-  tab: 'code', dir: '', file: null, filter: 'open', stack: [], sub: 'conversation',
+  tab: 'code', dir: '', file: null, filter: 'all', stack: [], sub: 'conversation',
 } as View, { shape: 'view-3' })
 
 // --- look ---------------------------------------------------------------------
@@ -1302,7 +1302,7 @@ export const register: Register = on => {
     const inRepo = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree']).then(r => r.exitCode === 0, () => false)
     // A reload (or a new session) starts the panel on the Code tab, not deep in the last view;
     // outside a repository there is no code to show, so it starts on the list of your repositories.
-    await update($, view, old => ({ ...old, tab: inRepo || repoDir ? 'code' : 'repos', dir: '', file: null, stack: [], sub: 'conversation' })).catch(() => {})
+    await update($, view, old => ({ ...old, tab: inRepo || repoDir ? 'code' : 'repos', filter: 'all', dir: '', file: null, stack: [], sub: 'conversation' })).catch(() => {})
     bandShown = inRepo
     if (inRepo && !repoTop) repoTop = (await $.process.run(['git', 'rev-parse', '--show-toplevel']).catch(() => null))?.stdout.trim() ?? ''
     if (inRepo) {
@@ -1730,7 +1730,7 @@ export const register: Register = on => {
                 </Box>
               )}
               <Button key={`tab:${id}`} plain hotkey={({ code: '1', commits: '2', releases: '3', issues: '4', prs: '5' } as Record<string, string>)[id]}
-                onPress={() => { newIssue = null; set({ tab: id, file: null, stack: [] }) }}>
+                onPress={() => { newIssue = null; set({ tab: id, file: null, stack: [], ...(id === 'issues' || id === 'prs' ? { filter: 'all' as Filter } : {}) }) }}>
                 <Text color={active ? C.text : C.subtle}>{tabText(label, count, level, active, id)}</Text>
               </Button>
               {fresh > 0 && (
@@ -1771,7 +1771,7 @@ export const register: Register = on => {
     const tabRow = (id: Tab, hotkey: string) => {
       const [, label, ic, count, fresh] = TABS.find(t => t[0] === id)!
       const active = v.tab === id && v.stack.length === 0 && (!newIssue || id === 'issues')
-      const press = () => { newIssue = null; set({ tab: id, file: null, stack: [] }) }
+      const press = () => { newIssue = null; set({ tab: id, file: null, stack: [], ...(id === 'issues' || id === 'prs' ? { filter: 'all' as Filter } : {}) }) }
       // Too narrow for names: a circle around the icon, lit when active and under the pointer.
       if (!railWide && Svg) {
         const color = active ? ORANGE : C.icon

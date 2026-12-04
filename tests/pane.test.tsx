@@ -747,7 +747,7 @@ test('reactions show, can be given and taken back, and a refusal is undone', asy
 })
 
 test('a reopened panel draws the kept answers before GitHub answers', async ($, on) => {
-  const kept = { 'issues|open': [{ key: 'issue#9', seenKey: 'issue#9', title: 'Kept issue', open: { kind: 'issue', id: '9' }, meta: '#9', id: '#9', icon: { name: 'issueOpen', color: '#3fb950' } }] }
+  const kept = { 'issues|all': [{ key: 'issue#9', seenKey: 'issue#9', title: 'Kept issue', open: { kind: 'issue', id: '9' }, meta: '#9', id: '#9', icon: { name: 'issueOpen', color: '#3fb950' } }] }
   // Whatever folder the test runs in, its kept answers are these; GitHub never answers.
   on('store.get', (_, e) => ({ value: /^cache:(?!index|shared)/.test((e as any).key) ? kept : undefined }))
   on('store.set', () => ({ value: undefined }))

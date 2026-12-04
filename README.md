@@ -45,7 +45,7 @@ Paste this into Claude Code:
 - **Sidebar**: the repository switcher on top, then the tabs in two groups (Repository: Code, Commits, Releases; Work: Issues, PRs) and the `gh` account you are signed in with at the bottom. A number in a white circle marks unread activity.
 - **Switch repositories**: click the repository's name at the top of the sidebar. The dropdown lists the owner's latest repositories: one already cloned next to the shown one opens in the panel, any other is cloned there first. **All repositories** lists every one.
 - **New issue** (on the Issues tab, or N): title and description in the panel; **Create issue** files it and opens it.
-- **Issues and PRs**: Open, Closed or All; **Mine** keeps the ones you opened or are assigned to; search by title or #number; **Group** by label or status. Open milestones show above the issues with how much is done and their due date.
+- **Issues and PRs**: All when you open the tab, or Open or Closed; **Mine** keeps the ones you opened or are assigned to; search by title or #number; **Group** by label or status. Open milestones show above the issues with how much is done and their due date.
 - **Labels and assignees**: on an open issue or PR, **Labels** and **Assign** open a picker; a press adds or removes one.
 - **Keys** while the panel has focus: 1 to 5 for the tabs, N for a new issue on the Issues tab.
 - **Open anything**: click an issue, PR, commit or release to read it in the panel. Click a picture to see it large. Each release in the list shows how often its files were downloaded.
