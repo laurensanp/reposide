@@ -48,7 +48,7 @@ Paste this into Claude Code:
 - **Issues and PRs**: Open, Closed or All; **Mine** keeps the ones you opened or are assigned to; search by title or #number; **Group** by label or status. Open milestones show above the issues with how much is done and their due date.
 - **Labels and assignees**: on an open issue or PR, **Labels** and **Assign** open a picker; a press adds or removes one.
 - **Keys** while the panel has focus: 1 to 5 for the tabs, N for a new issue on the Issues tab.
-- **Open anything**: click an issue, PR, commit or release to read it in the panel. Click a picture to see it large.
+- **Open anything**: click an issue, PR, commit or release to read it in the panel. Click a picture to see it large. Each release in the list shows how often its files were downloaded.
 - **What happened**: between the comments, one line each for labels added or removed, assignees, closing and reopening, renames, milestones and mentions elsewhere, as on GitHub.
 - **Comment**: type in the box at the bottom. Enter sends, Ctrl+Enter (or Shift+Enter) starts a new line.
 - **React**: reactions show under issues, PRs, comments, reviews, commit comments and releases, with the count; hover to see who. **React** under a message opens GitHub's reactions; press one you gave (tinted) to take it back.

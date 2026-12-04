@@ -97,6 +97,7 @@ type Row = {
   claude?: boolean // a commit with a Claude co-author trailer
   who?: string; when?: string // a commit's author and date: its avatar, its day
   author?: string; assignees?: string[] // an issue's or PR's people, for "Mine"
+  downloads?: number // a release's asset downloads, added up
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // "Today", "Yesterday" or "Dec 3": the heading over a day's commits.
@@ -314,8 +315,14 @@ async function forkOf($: EngineInterface, id: string) {
   }
 }
 async function releasesOf($: EngineInterface): Promise<Row[]> {
-  const list = await json($, ['gh', 'release', 'list', '-L', '30', '--json', 'tagName,name,publishedAt,isLatest,isDraft,isPrerelease'])
+  const [list, rest] = await Promise.all([
+    json($, ['gh', 'release', 'list', '-L', '30', '--json', 'tagName,name,publishedAt,isLatest,isDraft,isPrerelease']),
+    // Downloads are only in the REST answer: every asset's count, added up per release.
+    json($, ['gh', 'api', 'repos/{owner}/{repo}/releases?per_page=30']).catch(() => [] as any[]),
+  ])
+  const downloads = new Map<string, number>(rest.map((r: any) => [r.tag_name, (r.assets ?? []).reduce((a: number, x: any) => a + (x.download_count ?? 0), 0)]))
   return list.map((r: any) => ({
+    downloads: downloads.get(r.tagName),
     key: r.tagName,
     title: r.name || r.tagName,
     icon: { name: 'tag', color: r.isLatest ? C.open : C.muted },
@@ -1884,6 +1891,12 @@ export const register: Register = on => {
           <Box flexDirection="row" columnGap="sm" alignItems="center" flexShrink={0}>
             {r.open.kind === 'issue' && fixMark(r.open.id)}
             {r.claude && <Text size="caption" color={ORANGE}>✳ Claude</Text>}
+            {r.downloads !== undefined && (
+              <Box flexDirection="row" gap={0} alignItems="center">
+                {icon('download', C.subtle, 12)}
+                <Text size="caption" color={C.subtle}>{` ${r.downloads}`}</Text>
+              </Box>
+            )}
             {r.plus !== undefined && <Text size="caption" color={C.open}>+{r.plus}</Text>}
             {r.minus !== undefined && <Text size="caption" color={C.closed}>−{r.minus}</Text>}
             {(r.messages ?? 0) > 0 && (

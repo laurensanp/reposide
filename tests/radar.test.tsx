@@ -20,6 +20,7 @@ test('the header shows the last release, commits since, the next version and Mod
     calls.push(cmd)
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (cmd.startsWith('gh release list')) return ok(JSON.stringify([{ tagName: 'v1.0.0', name: 'X 1.0.0', publishedAt: '2026-11-28T00:00:00Z', isLatest: true }]))
+    if (cmd.includes('/releases?per_page=30')) return ok(JSON.stringify([{ tag_name: 'v1.0.0', assets: [{ download_count: 100 }, { download_count: 42 }] }]))
     if (cmd.startsWith('git log --format=%B')) return ok('Add a radar\x00Fix a typo in the panel\x00')
     if (cmd === 'git show HEAD:README.md') return ok('Needs [Voxy](https://modrinth.com/mod/voxy). Get it on [Modrinth](https://modrinth.com/mod/weiter).')
     if (cmd.startsWith('git ls-files')) return ok('mod/src/main/resources/fabric.mod.json\n')
@@ -38,6 +39,8 @@ test('the header shows the last release, commits since, the next version and Mod
   expect(await seen({ type: 'Text', text: /1\.2k/ }), 'Modrinth downloads').toBeDefined()
   expect(calls.filter(c => c.includes('api.modrinth.com')).length, 'Modrinth asked once').toBe(1)
   expect(calls.some(c => c.includes('project/voxy')), 'not the first linked project').toBe(false)
+  await seen({ key: 'tab:releases' }); await ui.press({ key: 'tab:releases' })
+  expect(await seen({ type: 'Text', text: /^ 142$/ }), 'downloads beside the release').toBeDefined()
   await ui.unmount()
 })
 
