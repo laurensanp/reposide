@@ -326,6 +326,43 @@ test("the owner's name opens their repositories; a local clone opens in the pane
   await ui.unmount()
 })
 
+test('outside a repository the panel lists your repositories and opens a clone', async ($, on) => {
+  const calls: { cmd: string; cwd?: string }[] = []
+  on('store.get', (_, e) => ({ value: (e as any).key === 'cache:index' ? ['C:/w/r'] : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.delete', () => ({ value: undefined }) as any)
+  on('clock.after', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: { cancel() {} } }) as any)
+  on('command.register', () => ({ value: {} }) as any)
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }) as any)
+  on('fs.list', () => ({ value: [{ name: 'r', kind: 'dir' }, { name: 'other', kind: 'dir' }] }))
+  on('process.run', (_, e) => {
+    const cmd = (e as any).argv.join(' ')
+    calls.push({ cmd, cwd: (e as any).cwd ?? (e as any).init?.cwd })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (cmd === 'gh api user -q .login') return ok('o\n')
+    if (cmd === 'git -C C:/w/other rev-parse --show-toplevel') return ok('C:/w/other\n')
+    if (cmd === 'git -C C:/w/other remote get-url origin') return ok('git@github.com:o/other.git\n')
+    if (cmd.startsWith('gh repo list o')) return ok(JSON.stringify([
+      { name: 'other', nameWithOwner: 'o/other', description: '', primaryLanguage: null, stargazerCount: 0, updatedAt: '2026-11-20T00:00:00Z', isPrivate: false, url: 'https://github.com/o/other' },
+    ]))
+    if (cmd.startsWith('git') || (e as any).cwd === undefined && !cmd.startsWith('gh')) return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }
+    const hit = OUT.find(([re]) => re.test(cmd))
+    return { value: { exitCode: hit ? 0 : 1, stdout: hit?.[1] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await ($ as any).session.start({ cwd: 'C:/x/not-a-repo' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (q: any) => {
+    for (let i = 0; i < 100; i++) { const hit = await ui.find(q); if (hit) return hit; await new Promise(r => setTimeout(r, 10)) }
+    return undefined
+  }
+  expect(await seen({ key: 'repo:o/other:go' }), 'the clone beside the last shown repo is pressable').toBeDefined()
+  await ui.press({ key: 'repo:o/other:go' })
+  for (let i = 0; i < 100 && !calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/w/other'); i++) await new Promise(r => setTimeout(r, 10))
+  expect(calls.some(c => c.cmd.startsWith('gh api graphql') && c.cwd === 'C:/w/other'), 'the panel opened it').toBe(true)
+  await ui.unmount()
+})
+
 test('New issue creates one; search narrows the list; labels change in place', async ($, on) => {
   const calls: { cmd: string; stdin?: string }[] = []
   on('store.get', () => ({ value: undefined }))

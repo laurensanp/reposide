@@ -171,11 +171,25 @@ async function localOf($: EngineInterface): Promise<Local> {
 // The owner's repositories, each with its local clone when one sits beside the shown repo.
 type RepoItem = { name: string; full: string; description: string; lang: string; stars: number; updated: string; isPrivate: boolean; url: string; local?: string }
 const parentOf = (dir: string) => dir.replace(/[\\/][^\\/]+[\\/]?$/, '')
+// The folder your clones sit in: the shown repo's parent, remembered so a session
+// outside any repository still finds them and clones beside them.
+let home = ''
+async function homeOf($: EngineInterface): Promise<string> {
+  const parent = repoTop ? parentOf(repoTop) : ''
+  if (parent && parent !== repoTop) {
+    if (parent !== home) { home = parent; await $.store.set('home', parent).catch(() => {}) }
+    return parent
+  }
+  if (!home) home = ((await $.store.get('home').catch(() => undefined)) as string | undefined) ?? ''
+  // Never remembered yet: the parent of the repository the panel last showed.
+  if (!home) home = parentOf((((await $.store.get('cache:index').catch(() => undefined)) as string[] | undefined) ?? [])[0] ?? '')
+  return home
+}
 async function reposOf($: EngineInterface, owner: string): Promise<RepoItem[]> {
   const list = await json($, ['gh', 'repo', 'list', owner, '--limit', '100', '--json', 'name,nameWithOwner,description,primaryLanguage,stargazerCount,updatedAt,isPrivate,url'])
   const local = new Map<string, string>()
-  const parent = parentOf(repoTop)
-  if (parent && parent !== repoTop) {
+  const parent = await homeOf($)
+  if (parent) {
     const dirs = await $.fs.list(parent).catch(() => [])
     await Promise.all(dirs.filter(d => d.kind === 'dir').map(async d => {
       const path = `${parent}/${d.name}`
@@ -2760,7 +2774,7 @@ export const register: Register = on => {
     // --- the owner's repositories: a press moves the panel to a local clone, or clones first ---
     const cloning = (k: string) => pending.has(`clone|${k}`)
     async function cloneAndOpen(r: RepoItem) {
-      const dest = `${parentOf(repoTop)}/${r.name}`
+      const dest = `${await homeOf($)}/${r.name}`
       pending.add(`clone|${r.full}`); redraw()
       try {
         await run($, ['gh', 'repo', 'clone', r.full, dest])
@@ -2774,7 +2788,7 @@ export const register: Register = on => {
       const owner = repo?.owner ?? me
       if (!owner) throw LOADING
       const items = await get(`repos|${owner}`, true, () => reposOf($, owner))
-      const canClone = !!repoTop && parentOf(repoTop) !== repoTop
+      const canClone = !!(await homeOf($))
       const repoRow = (r: RepoItem) => {
         const shown = !!repo && r.full.toLowerCase() === `${repo.owner}/${repo.name}`.toLowerCase()
         const go = shown ? () => set({ tab: 'code', file: null, stack: [] }) : r.local ? () => void follow($, r.local!) : null
@@ -2829,7 +2843,7 @@ export const register: Register = on => {
     if (ownerMenu && repo) {
       const items = await get(`repos|${repo.owner}`, true, () => reposOf($, repo.owner)).catch(err => (err === LOADING ? null : [] as RepoItem[]))
       const close = (then: () => void) => () => { ownerMenu = false; then(); redraw() }
-      const canClone = !!repoTop && parentOf(repoTop) !== repoTop
+      const canClone = !!(await homeOf($))
       ownerDrop = (
         // Under the sidebar's switcher, or under the owner's name where there is no sidebar.
         <Box key="ownermenu" position="absolute" {...(rail ? { top: 2, left: 0 } : { top: 3, left: 4 })} width={Math.max(16, Math.min(40, cols - (rail ? 2 : 6)))} flexDirection="column" gap={0}
